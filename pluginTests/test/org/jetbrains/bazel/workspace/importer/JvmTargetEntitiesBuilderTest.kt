@@ -65,6 +65,7 @@ import org.jetbrains.bsp.protocol.LibraryItem
 import org.jetbrains.bsp.protocol.OutputLocation
 import org.jetbrains.bsp.protocol.StringsCollection
 import org.jetbrains.bsp.protocol.id
+import org.jetbrains.kotlin.idea.workspaceModel.kotlinSettings
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -547,6 +548,104 @@ internal class JvmTargetEntitiesBuilderTest {
     val config = facet.configurationXmlTag.shouldNotBeNull()
     listOf("example.ui", "src/AndroidManifest.xml", "src/res", "overlay/res", "/assets").forEach {
       config.contains(it) shouldBe true
+    }
+  }
+
+  private fun previewLibrary(
+    name: String,
+    sources: List<String>,
+    common: List<String> = emptyList(),
+    platform: String? = null,
+    android: Boolean = false,
+  ): BuildTarget {
+    val facet = if (android) AndroidBuildTarget(
+      namespace = "example.ui",
+      sdkPlatform = "android-35",
+      isLibrary = true,
+      manifests = testLocations(emptyList()),
+      resources = testLocations(emptyList()),
+      assets = testLocations(emptyList()),
+      assetsDir = null,
+    ) else null
+    val options = if (common.isEmpty()) emptyList() else listOf("-Xmulti-platform", "-Xcommon-sources=${common.joinToString(",")}")
+    return createTestBuildTarget(
+      id = Label.parse("//ui:$name"),
+      kind = TargetKind(
+        kind = if (android) "kt_android_library" else "kt_jvm_library",
+        ruleType = RuleType.LIBRARY,
+        languageClasses = setOf(JavaLanguageClass.KOTLIN),
+      ),
+      sources = sources.map { testBazel.workspaceRoot.resolve(it) },
+      data = listOf(
+        JvmBuildTarget(android = facet),
+        KotlinBuildTarget(null, null, StringsCollection.of(options), emptyList(), klibPlatform = platform),
+      ),
+    )
+  }
+
+  @Test
+  @RegistryKey(key = BazelFeatureFlags.MERGE_SOURCE_ROOTS, value = "false")
+  fun `common preview has one owner linked to every platform and both Android configurations`(): Unit = timeoutRunBlocking {
+    val shared = listOf("ui/src/commonMain/kotlin/Badge.kt", "ui/src/commonMain/kotlin/BadgePreview.kt")
+    val androidFile = "ui/src/androidMain/kotlin/AndroidBadgePreview.kt"
+    val android = previewLibrary("ui_android", shared + androidFile, shared, android = true)
+    val targets = listOf(
+      previewLibrary("ui_ios", shared, platform = "ios_arm64"),
+      android.withKey(WorkspaceTargetKey(label = android.id, configuration = WorkspaceConfigurationId.of("00000f2"))),
+      previewLibrary("ui_jvm", shared, shared),
+      android.withKey(WorkspaceTargetKey(label = android.id, configuration = WorkspaceConfigurationId.of("00000f1"))),
+    )
+    runImport(targets, android = AndroidFacetBuilder(emptyMap()))
+
+    val modules = storage.entities<ModuleEntity>().toList().shouldHaveSize(5)
+    val common = modules.single { it.name.endsWith(".commonMain") }
+    common.name shouldBe "${android.id.formatAsModuleNameTest()}.commonMain"
+    fun roots(module: ModuleEntity) = module.contentRoots.flatMap { it.sourceRoots }.map { it.url.url.substringAfterLast('/') }
+    roots(common).shouldContainExactlyInAnyOrder("Badge.kt", "BadgePreview.kt")
+    common.kotlinSettings.single().isHmppEnabled shouldBe true
+    common.kotlinSettings.single().dependsOnModuleNames shouldBe emptyList()
+    for (module in modules - common) {
+      module.dependencies.filterIsInstance<ModuleDependency>().single().module.name shouldBe common.name
+      module.kotlinSettings.single().dependsOnModuleNames shouldBe listOf(common.name)
+      roots(module) shouldBe if (module.name.contains("ui_android")) listOf("AndroidBadgePreview.kt") else emptyList()
+    }
+  }
+
+  @Test
+  @RegistryKey(key = BazelFeatureFlags.MERGE_SOURCE_ROOTS, value = "false")
+  fun `independent libraries in one package keep their own common sources`(): Unit = timeoutRunBlocking {
+    val names = listOf("badge", "button")
+    val targets = names.flatMap { name ->
+      val files = listOf("ui/src/commonMain/kotlin/$name.kt")
+      listOf(previewLibrary("${name}_android", files, files, android = true), previewLibrary("${name}_jvm", files, files))
+    }
+    runImport(targets, android = AndroidFacetBuilder(emptyMap()))
+    val modules = storage.entities<ModuleEntity>().toList().shouldHaveSize(6)
+    for (name in names) {
+      val group = modules.filter { it.name.contains(name) }.shouldHaveSize(3)
+      val common = group.single { it.name.endsWith(".commonMain") }
+      common.contentRoots.single().sourceRoots.single().url.url.substringAfterLast('/') shouldBe "$name.kt"
+      for (platform in group - common) {
+        platform.kotlinSettings.single().dependsOnModuleNames shouldBe listOf(common.name)
+      }
+    }
+  }
+
+  @Test
+  fun `shared file paths alone and partial overlaps do not create a common module`(): Unit = timeoutRunBlocking {
+    val files = listOf("ui/src/commonMain/kotlin/One.kt", "ui/src/commonMain/kotlin/Two.kt")
+    val other = listOf("ui/src/commonMain/kotlin/Other.kt")
+    runImport(
+      listOf(
+        previewLibrary("android", files, files, android = true),
+        previewLibrary("jvm", files.take(1)),
+        previewLibrary("other_android", other, android = true),
+        previewLibrary("other_jvm", other),
+      ),
+      android = AndroidFacetBuilder(emptyMap()),
+    )
+    storage.entities<ModuleEntity>().toList().shouldHaveSize(4).forEach {
+      it.kotlinSettings.single().isHmppEnabled shouldBe false
     }
   }
 

@@ -15,6 +15,7 @@ object KotlinFacetBuilder {
     associates: Set<String>,
     parentModuleEntity: ModuleEntity,
     storage: MutableEntityStorage,
+    commonModuleName: String? = null,
   ) {
     val ep = KotlinFacetEntityUpdater.ep.extensionList.firstOrNull() ?: return
     val kotlinOptions = kotlinBuildTarget?.let {
@@ -24,6 +25,7 @@ object KotlinFacetBuilder {
         moduleName = if (it.klibPlatform != null) it.moduleName ?: parentModuleEntity.name else it.moduleName,
         kotlincOptions = it.kotlincOptions.asList(),
         klibPlatform = it.klibPlatform,
+        commonModuleName = commonModuleName,
       )
     }
     ep.addEntity(

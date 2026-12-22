@@ -89,6 +89,7 @@ class ImportContext(
   val resolveLocation: (OutputLocation) -> Path?,
   val resolveExecrootLocation: (OutputLocation) -> Path? = resolveLocation,
   val progressReporter: RawProgressReporter? = null,
+  val bazelBin: Path? = null,
 ) {
   private val targetKeys: Set<WorkspaceTargetKey> by lazy { plan.targets.mapTo(mutableSetOf(), BuildTarget::key) }
 
@@ -179,12 +180,13 @@ class JvmTargetEntitiesBuilder(
     // always write targets with `JvmBuildTarget` present
     ctx.progressReporter?.text(BazelJavaBackendBundle.message("workspace.java.importer.building.model"))
     val writtenNames = mutableSetOf<String>()
+    val commonModules = if (android != null) writeCommonModules(plans, storage) else emptyMap()
     val comparator = compareBy<Pair<BuildTarget, TargetPlan>, WorkspaceTargetKey>(TARGET_KEY_COMPARATOR) { (target, _) -> target.key }
       .thenByDescending { (target, _) -> extractJvmBuildTarget(target) != null }
       .thenBy { (_, plan) -> plan.moduleName }
     plans.sortedWith(comparator)
       .forEachIndexed { index, (target, plan) ->
-        writeOne(target, plan, writtenNames, storage, android)
+        writeOne(target, plan, writtenNames, storage, android, commonModules[plan.moduleName])
         ctx.progressReporter?.fraction((index + 1).toDouble() / plans.size)
       }
 
@@ -263,6 +265,7 @@ class JvmTargetEntitiesBuilder(
           resolveLocation = ctx.resolveLocation,
         )
         TargetPlan.Full(
+          key = target.key,
           moduleName = moduleName,
           resolvedDeps = resolvedDeps,
           jdkName = jdkName,
@@ -282,19 +285,94 @@ class JvmTargetEntitiesBuilder(
     }
   }
 
+  /**
+   * Bazel includes common sources in every platform compilation. Give those files a
+   * single owner in IDEA so a file lookup can reach Android via Kotlin's dependsOn
+   * graph, regardless of the order in which platform targets were imported.
+   */
+  private fun writeCommonModules(
+    plans: List<Pair<BuildTarget, TargetPlan>>,
+    storage: MutableEntityStorage,
+  ): Map<String, CommonModule> {
+    val kotlinPlans = plans.mapNotNull { (target, plan) ->
+      (plan as? TargetPlan.Full)?.takeIf { it.kotlinTarget != null && target.kind.ruleType == RuleType.LIBRARY }
+    }.distinctBy { it.moduleName }
+    val groups = kotlinPlans.groupBy { it.baseDirectory }.values.flatMap { siblings ->
+      siblings.filter { it.androidTarget?.isLibrary == true }
+        .groupBy { it.key.label }.values.mapNotNull { variants -> commonModuleFor(variants, siblings) }
+    }
+    val counts = groups.flatMap { it.members }.groupingBy { it }.eachCount()
+    val unambiguous = groups.filter { group -> group.members.all { counts[it] == 1 } }
+    val byMember = unambiguous.flatMap { group -> group.members.map { it to group } }.toMap()
+    for (common in unambiguous) {
+      val platform = common.android
+      val deps = dependenciesAsItems(platform.moduleName, platform.resolvedDeps, scalaSdkDep = null).mapNotNull { dep ->
+        if (dep !is ModuleDependency) return@mapNotNull dep
+        val shared = byMember[dep.module.name] ?: return@mapNotNull dep
+        if (shared == common) return@mapNotNull null
+        ModuleDependency(module = ModuleId(shared.name), exported = dep.exported, scope = dep.scope, productionOnTest = dep.productionOnTest)
+      }
+      val source = BazelModuleEntitySource(common.name)
+      val module = storage.addEntity(
+        ModuleEntity(common.name, baseDependencies(platform.jdkName) + deps.distinct(), source) {
+          type = javaModuleType
+          exModuleOptions = ExternalSystemModuleOptionsEntity(source) { externalSystem = BazelPluginConstants.ID }
+        },
+      )
+      addJavaModuleSettings(module, platform.javaLangVersion, storage, null)
+      SourceRootBuilder.write(common.roots, module, ctx.projectBasePath, ctx.virtualFileUrlManager, storage)
+      KotlinFacetBuilder.write(platform.kotlinTarget, false, emptySet(), module, storage, common.name)
+    }
+    return byMember
+  }
+
+  private fun commonModuleFor(variants: List<TargetPlan.Full>, siblings: List<TargetPlan.Full>): CommonModule? {
+    // Use the classpath of the directly built library when an APK also imports a transitioned copy.
+    val android = variants.minWith(
+      compareByDescending<TargetPlan.Full> { plan -> ctx.bazelBin != null && plan.jvmBinaryJars.any { it.startsWith(ctx.bazelBin) } }
+        .thenBy { it.moduleName },
+    )
+    val declared = android.kotlinTarget!!.kotlincOptions.asList()
+      .filter { it.startsWith("-Xcommon-sources=") }
+      .flatMap { it.substringAfter('=').split(',') }
+      .filter { it.isNotBlank() }
+      .mapTo(hashSetOf()) { ctx.projectBasePath.resolve(it).normalize() }
+    if (declared.isEmpty()) return null
+
+    // Preserve the original modules for partial overlaps, merged roots and ambiguous Android owners.
+    val members = siblings.filter { plan -> plan.sourceRootsBeforeMerge.any { it.sourcePath in declared } }
+    if (android !in members || members.none { it.androidTarget == null }) return null
+    for (member in members) {
+      if (member.androidTarget != null && member.key.label != android.key.label) return null
+      val matched = member.mainSourceRoots.count { !it.generated && it.rootType == JAVA_SOURCE_ROOT_TYPE && it.sourcePath in declared }
+      if (matched != declared.size) return null
+    }
+    val name = android.moduleName.removeSuffix("-${android.key.configuration.shortChecksum}") + ".commonMain"
+    if (name in ctx.knownModuleNames) return null
+    return CommonModule(name, android.mainSourceRoots.filter { it.sourcePath in declared }, android, members.map { it.moduleName })
+  }
+
+  private class CommonModule(
+    val name: String,
+    val roots: List<SourceRootBuilder.ResolvedSourceRoot>,
+    val android: TargetPlan.Full,
+    val members: List<String>,
+  )
+
   private fun writeOne(
     target: BuildTarget,
     plan: TargetPlan,
     writtenNames: MutableSet<String>,
     storage: MutableEntityStorage,
     android: AndroidFacetBuilder?,
+    common: CommonModule?,
   ) {
     if (!writtenNames.add(plan.moduleName)) {
       return
     }
     when (plan) {
       is TargetPlan.WithoutSources -> writeWithoutSources(target, plan, storage)
-      is TargetPlan.Full -> writeFull(target, plan, storage, android)
+      is TargetPlan.Full -> writeFull(target, plan, storage, android, common)
     }
   }
 
@@ -316,6 +394,7 @@ class JvmTargetEntitiesBuilder(
     plan: TargetPlan.Full,
     storage: MutableEntityStorage,
     android: AndroidFacetBuilder?,
+    common: CommonModule?,
   ) {
     val androidTarget = plan.androidTarget?.takeIf { android != null }
     val klib = plan.kotlinTarget?.takeIf { it.klibPlatform != null }
@@ -331,6 +410,7 @@ class JvmTargetEntitiesBuilder(
       }
       addAll(this@JvmTargetEntitiesBuilder.dependenciesAsItems(plan.moduleName, plan.resolvedDeps, scalaSdkDep))
       addAll(associatesDeps)
+      if (common != null) add(moduleDependency(common.name, exported = true))
     }
 
     val defaultRootTypeId = if (target.kind.ruleType == RuleType.TEST) JAVA_TEST_SOURCE_ROOT_TYPE else JAVA_SOURCE_ROOT_TYPE
@@ -352,7 +432,8 @@ class JvmTargetEntitiesBuilder(
     }
 
     ResourceRootBuilder.write(plan.resourceRoots, moduleEntity, ctx.virtualFileUrlManager, storage)
-    SourceRootBuilder.write(plan.mainSourceRoots, moduleEntity, ctx.projectBasePath, ctx.virtualFileUrlManager, storage)
+    val ownRoots = if (common == null) plan.mainSourceRoots else plan.mainSourceRoots - common.roots.toSet()
+    SourceRootBuilder.write(ownRoots, moduleEntity, ctx.projectBasePath, ctx.virtualFileUrlManager, storage)
 
     if (!plan.jvmBinaryJars.isEmpty()) {
       JvmBinaryJarsBuilder.write(plan.jvmBinaryJars, moduleEntity, ctx.virtualFileUrlManager, storage)
@@ -370,6 +451,7 @@ class JvmTargetEntitiesBuilder(
         associates = plan.associates.toSet(),
         parentModuleEntity = moduleEntity,
         storage = storage,
+        commonModuleName = common?.name,
       )
     }
   }
@@ -506,6 +588,7 @@ class JvmTargetEntitiesBuilder(
     ) : TargetPlan
 
     data class Full(
+      val key: WorkspaceTargetKey,
       override val moduleName: String,
       override val resolvedDeps: DependencyBuilder.Resolved,
       override val jdkName: String?,

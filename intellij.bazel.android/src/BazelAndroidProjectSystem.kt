@@ -10,6 +10,7 @@ import com.android.tools.idea.run.ApkInfo
 import com.android.tools.idea.run.ApkProvider
 import com.android.tools.idea.run.ApkProvisionException
 import com.android.tools.idea.run.ApplicationIdProvider
+import com.android.tools.idea.util.findAndroidModule
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.components.service
@@ -23,6 +24,7 @@ import org.jetbrains.bazel.label.Label
 import org.jetbrains.bazel.label.ResolvedLabel
 import org.jetbrains.bazel.label.SingleTarget
 import org.jetbrains.bazel.sync.workspace.snapshot.workspaceSnapshotOrNull
+import org.jetbrains.bazel.target.ModuleTargetService
 import org.jetbrains.bazel.workspacemodel.entities.bazelModuleExtension
 import org.jetbrains.bazel.workspacemodel.entities.targetKey
 import java.nio.file.Path
@@ -90,11 +92,27 @@ internal fun RunConfiguration.previewTarget(): PreviewTarget? {
   return runReadAction { configurationModule.module?.previewTarget() }
 }
 
+// Android's default lookup takes the first implementing module. When Bazel also
+// imports an APK transition, that can point at a stale JAR: a preview rebuild
+// compiles the library directly into the ordinary bazel-bin configuration.
+internal fun Module.previewAndroidModule(): Module? {
+  val android = findAndroidModule() ?: return null
+  val snapshot = project.workspaceSnapshotOrNull ?: return android
+  val owner = android.findModuleEntity()?.bazelModuleExtension?.targetKey ?: return android
+  val mnemonic = snapshot.bazelInfo.bazelBin.parent?.fileName?.toString() ?: return android
+  if (snapshot.configurations[owner.configuration]?.summary?.mnemonic == mnemonic) return android
+  return project.service<ModuleTargetService>().findLegacyModulesByLabel(label = owner.label).firstOrNull { candidate ->
+    val key = candidate.findModuleEntity()?.bazelModuleExtension?.targetKey ?: return@firstOrNull false
+    snapshot.configurations[key.configuration]?.summary?.mnemonic == mnemonic && AndroidFacet.getInstance(candidate) != null
+  } ?: android
+}
+
 internal fun Module.previewTarget(): PreviewTarget? {
-  val facet = AndroidFacet.getInstance(this) ?: return null
+  val android = previewAndroidModule() ?: return null
+  val facet = AndroidFacet.getInstance(android) ?: return null
   if (!facet.configuration.isLibraryProject) return null
   val namespace = facet.properties.CUSTOM_MANIFEST_PACKAGE ?: return null
-  val owner = findModuleEntity()?.bazelModuleExtension?.targetKey?.label ?: return null
+  val owner = android.findModuleEntity()?.bazelModuleExtension?.targetKey?.label ?: return null
   val bin = project.workspaceSnapshotOrNull?.bazelInfo?.bazelBin ?: return null
   return PreviewTarget.from(owner, namespace, bin)
 }

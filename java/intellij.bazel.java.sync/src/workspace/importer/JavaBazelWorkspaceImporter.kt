@@ -160,6 +160,7 @@ internal class JavaBazelWorkspaceImporter(val context: WorkspaceImporterContext)
         .firstOrNull(),
       resolveLocation = resolveLocation,
       resolveExecrootLocation = execrootLocationResolver(context, snapshot),
+      bazelBin = snapshot.bazelInfo.bazelBin,
     )
 
     bspTracer.spanBuilder("load.modules.ms").use {

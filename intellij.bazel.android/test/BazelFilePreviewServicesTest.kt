@@ -22,14 +22,21 @@ class BazelFilePreviewServicesTest {
   fun `exactly one service matches at each stage of editor creation`() {
     val other = mock(AndroidProjectSystem::class.java)
     val bazel = BazelAndroidProjectSystem(other)
-    val adapter = BazelFilePreviewServices()
+    val common = mock(Module::class.java)
+    val transitioned = mock(Module::class.java)
+    val implementation = mock(Module::class.java)
+    val adapter = BazelFilePreviewServices { if (it == common || it == transitioned) implementation else null }
     val android = DefaultBuildSystemFilePreviewServices()
     val services = listOf(adapter, android)
 
     adapter.isApplicable(other) shouldBe false
     services.single { it.isApplicable(bazel) } shouldBe adapter
 
-    val target = adapter.buildTargets.from(mock(Module::class.java), mock(VirtualFile::class.java))
+    val file = mock(VirtualFile::class.java)
+    val target = adapter.buildTargets.from(common, file)
+    target.module shouldBe implementation
+    adapter.buildTargets.from(transitioned, file).module shouldBe implementation
+    adapter.buildTargets.from(implementation, file).module shouldBe implementation
     services.single { it.isApplicable(target) } shouldBe android
   }
 }

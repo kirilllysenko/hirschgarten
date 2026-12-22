@@ -12,6 +12,7 @@ data class KotlinOptions(
   val moduleName: String?,
   val kotlincOptions: List<String>,
   val klibPlatform: String? = null,
+  val commonModuleName: String? = null,
 )
 
 // TODO: should be removed, kotlin needs a separate sync hook: https://youtrack.jetbrains.com/issue/BAZEL-1885

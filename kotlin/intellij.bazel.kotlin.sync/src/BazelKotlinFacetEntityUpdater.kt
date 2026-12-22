@@ -36,16 +36,17 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
     isTestModule: Boolean,
     associates: Set<String>,
   ) {
-    val compilerArguments = kotlinOptions?.compilerArguments()
+    val commonModule = kotlinOptions?.commonModuleName
+    val compilerArguments = kotlinOptions?.compilerArguments(parentModuleEntity.name)
     val kotlinSettingsEntity =
-      calculateKotlinSettingsEntity(compilerArguments, parentModuleEntity, isTestModule, associates)
+      calculateKotlinSettingsEntity(compilerArguments, parentModuleEntity, isTestModule, associates, commonModule)
     diff.addKotlinSettingsEntity(parentModuleEntity, kotlinSettingsEntity)
   }
 
-  private fun KotlinOptions.compilerArguments(): CommonCompilerArguments {
+  private fun KotlinOptions.compilerArguments(ideaModuleName: String): CommonCompilerArguments {
     val arguments = when (val platform = klibPlatform) {
       null -> parseCommandLineArguments(K2JVMCompilerArguments::class, kotlincOptions).apply {
-        moduleName = this@compilerArguments.moduleName
+        moduleName = if (ideaModuleName == commonModuleName) ideaModuleName else this@compilerArguments.moduleName
       }
       "js" -> K2JSCompilerArguments().apply { moduleName = this@compilerArguments.moduleName }
       "wasm_js", "wasm_wasi" -> KotlinWasmCompilerArguments().apply {
@@ -62,6 +63,7 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
     apiVersion?.let { arguments.apiVersion = it }
     arguments.autoAdvanceLanguageVersion = false
     arguments.autoAdvanceApiVersion = false
+    if (commonModuleName != null) arguments.multiPlatform = true
     return arguments
   }
 
@@ -70,6 +72,7 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
     parentModuleEntity: ModuleEntity,
     isTestModule: Boolean,
     associates: Set<String>,
+    commonModule: String?,
   ) = KotlinSettingsEntity(
     moduleId = parentModuleEntity.symbolicId,
     name = KotlinFacetType.NAME,
@@ -77,14 +80,14 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
     configFileItems = emptyList(),
     useProjectSettings = false,
     implementedModuleNames = emptyList(),
-    dependsOnModuleNames = emptyList(), // Gradle specific
+    dependsOnModuleNames = listOfNotNull(commonModule?.takeUnless { it == parentModuleEntity.name }),
     additionalVisibleModuleNames = associates.toMutableSet(),
-    sourceSetNames = emptyList(),
+    sourceSetNames = if (commonModule == parentModuleEntity.name) listOf("commonMain") else emptyList(),
     isTestModule = isTestModule,
     externalProjectId = "",
-    isHmppEnabled = false,
+    isHmppEnabled = commonModule != null,
     pureKotlinSourceFolders = emptyList(),
-    kind = KotlinModuleKind.DEFAULT,
+    kind = if (commonModule != null) KotlinModuleKind.SOURCE_SET_HOLDER else KotlinModuleKind.DEFAULT,
     externalSystemRunTasks = emptyList(),
     version = KotlinFacetSettings.CURRENT_VERSION,
     flushNeeded = true,

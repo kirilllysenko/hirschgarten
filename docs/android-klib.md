@@ -18,7 +18,7 @@ The ZIP is at `out/bazel-bin/plugin-bazel.zip`. It uses the same plugin ID as th
 1. Enable the Kotlin and Android plugins. For Compose Preview, also enable the Compose and design tools plugins.
 2. Register the Android SDK platform used by the Bazel toolchain in **Project Structure → SDKs**.
 3. Open **Settings → Plugins → ⚙ → Install Plugin from Disk**, select the ZIP, and restart the IDE.
-4. Run a full Bazel sync to deploy the new aspect. For files shared between platforms, select the Android target as the analysis context.
+4. Run a full Bazel sync to deploy the aspect and import shared Kotlin source sets.
 
 ## Android
 
@@ -28,7 +28,13 @@ With the Android facet type registered, the importer assigns the matching Androi
 
 Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. A Bazel build supplies the library's own compiled code.
 
-For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Gradle variants are outside this integration.
+For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. The Android Design Tools plugin provides the renderer.
+
+### Shared Kotlin previews
+
+Import the Android library and its other platform targets together. When the Android compiler options declare the shared files with `-Xcommon-sources=`, the importer gives them a single `commonMain` module and links the platform modules to it through Kotlin's `dependsOn` relationship. This lets IDEA discover previews in shared files regardless of platform import order. The shared module uses the Android library's JVM classpath for IDE analysis. Bazel still compiles each target with its own options.
+
+The importer matches production files in the same Bazel package. It preserves existing ownership for partial overlaps, merged directory roots and ambiguous Android libraries. If an app also imports another configuration of the same library, preview rendering prefers the output under the current `bazel-bin` so a direct library rebuild refreshes the preview.
 
 The editor looks up preview services twice. `BazelFilePreviewServices` handles the Bazel project system and delegates target creation to Android. Android's default service handles the resulting facet-backed target. Each lookup requires exactly one match.
 
@@ -56,7 +62,7 @@ A source rule qualifies when it declares a string `platform`, has `srcs` or `sha
 * For Kotlin/Native, an optional `_compiler` distribution supplies the unpacked standard library and target-specific platform libraries under `klib/common` and `klib/platform/<target>`.
 * Each compilation gets its own Kotlin platform and compiler arguments. The importer reuses typed project libraries across modules and leaves the JVM SDK off KLIB modules.
 
-The focused tests cover bundled aspect deployment, workspace entities, SDK and JAR selection, typed library reuse, Kotlin facet serialization, preview target resolution and before-run task replacement. The preview services test checks the module descriptor and both editor lookups against the Android plugin. To verify rendering, open a preview in **Split** and check that the composable appears before using **Run Preview**.
+The focused tests cover bundled aspect deployment, shared source ownership, SDK and JAR selection, typed library reuse, Kotlin facet serialization, preview target resolution and before-run task replacement. The preview services test checks the module descriptor and both editor lookups against the Android plugin. To verify rendering, open a shared preview in **Split**, change its text and check that the new text appears after the library build. Repeat with an Android-only preview.
 
 ## Maintaining the aspect
 
