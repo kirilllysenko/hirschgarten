@@ -38,6 +38,7 @@ internal class JavaBazelWorkspaceImporter(val context: WorkspaceImporterContext)
   }
 
   private var javacOptions: Map<String, String>? = null
+  private var importedModules: Set<String> = emptySet()
   private lateinit var moduleTargets: List<BuildTarget>
   private lateinit var targets: List<BuildTarget>
   private lateinit var jvmResolved: Map<WorkspaceTargetKey, JvmResolvedTarget>
@@ -117,6 +118,7 @@ internal class JavaBazelWorkspaceImporter(val context: WorkspaceImporterContext)
   }
 
   suspend fun onPostProcessing(snapshot: WorkspaceSnapshot): WorkspaceImporterResult {
+    KotlinFacetEntityUpdater.ep.extensionList.firstOrNull()?.refreshSourceSets(context.project, importedModules)
     if (context.capabilities.supportSdkTable) {
       SdkUtils.cleanUpInvalidJdks(context.project)
       uniqueJavaHomes.forEach {
@@ -168,6 +170,7 @@ internal class JavaBazelWorkspaceImporter(val context: WorkspaceImporterContext)
     }
 
     javacOptions = calculateAllJavacOptions(importContext)
+    importedModules = importContext.knownModuleNames
   }
 
   private fun locationResolver(context: WorkspaceImporterContext, snapshot: WorkspaceSnapshot): (OutputLocation) -> Path? {

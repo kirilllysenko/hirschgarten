@@ -1,6 +1,7 @@
 package org.jetbrains.bazel.workspace.importer
 
 import com.intellij.openapi.extensions.ExtensionPointName
+import com.intellij.openapi.project.Project
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import org.jetbrains.annotations.ApiStatus
@@ -20,6 +21,8 @@ data class KotlinOptions(
 // instead of the old `JavaModule` wrapper
 @ApiStatus.Internal
 interface KotlinFacetEntityUpdater {
+  suspend fun refreshSourceSets(project: Project, importedModules: Set<String>) {}
+
   fun addEntity(
     diff: MutableEntityStorage,
     parentModuleEntity: ModuleEntity,

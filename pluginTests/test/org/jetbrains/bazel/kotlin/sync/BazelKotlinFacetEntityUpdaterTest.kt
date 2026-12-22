@@ -6,6 +6,8 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.platform.backend.workspace.WorkspaceModel
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.storage.MutableEntityStorage
+import com.intellij.platform.workspace.storage.entities
+import com.intellij.testFramework.common.timeoutRunBlocking
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.runInEdtAndWait
 import com.intellij.testFramework.workspaceModel.updateProjectModel
@@ -28,8 +30,11 @@ import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2NativeCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.KotlinWasmCompilerArguments
 import org.jetbrains.kotlin.config.IKotlinFacetSettings
+import org.jetbrains.kotlin.config.KotlinModuleKind
 import org.jetbrains.kotlin.config.serializeComponentPlatforms
 import org.jetbrains.kotlin.idea.facet.KotlinFacetType
+import org.jetbrains.kotlin.idea.workspaceModel.KotlinSettingsEntity
+import org.jetbrains.kotlin.idea.workspaceModel.modifyKotlinSettingsEntity
 import org.jetbrains.kotlin.platform.js.JsPlatforms
 import org.jetbrains.kotlin.platform.konan.NativePlatforms
 import org.jetbrains.kotlin.platform.wasm.WasmPlatforms
@@ -130,6 +135,37 @@ class BazelKotlinFacetEntityUpdaterTest {
     val settings = klibSettings("ios_simulator_arm64")
     settings.targetPlatform shouldBe NativePlatforms.nativePlatformByTargetNames(listOf("ios_simulator_arm64"))
     settings.compilerArguments.shouldBeInstanceOf<K2NativeCompilerArguments>().target shouldBe "ios_simulator_arm64"
+  }
+
+  @Test
+  fun `a resync updates the source set links on an existing Kotlin facet in both directions`(): Unit = timeoutRunBlocking {
+    lateinit var live: IKotlinFacetSettings
+    runInEdtAndWait {
+      live = addToWorkspaceModelAndGetFacet(
+        KotlinBuildTarget(null, null, StringsCollection.EMPTY, emptyList()),
+        JvmBuildTarget(),
+      )
+    }
+    val updater = BazelKotlinFacetEntityUpdater()
+    for (targets in listOf(listOf("ui.commonMain"), emptyList())) {
+      val kind = if (targets.isEmpty()) KotlinModuleKind.DEFAULT else KotlinModuleKind.SOURCE_SET_HOLDER
+      runInEdtAndWait {
+        WriteAction.compute<Unit, Throwable> {
+          WorkspaceModel.getInstance(project).updateProjectModel { storage ->
+            val entity = storage.entities<KotlinSettingsEntity>().single { it.module.name == "module1" }
+            storage.modifyKotlinSettingsEntity(entity) {
+              dependsOnModuleNames = targets.toMutableList()
+              isHmppEnabled = targets.isNotEmpty()
+              this.kind = kind
+            }
+          }
+        }
+      }
+      updater.refreshSourceSets(project, setOf("module1"))
+      live.dependsOnModuleNames shouldBe targets
+      live.isHmppEnabled shouldBe targets.isNotEmpty()
+      live.kind shouldBe kind
+    }
   }
 
   private fun klibSettings(platform: String) = addToWorkspaceModelAndGetFacet(

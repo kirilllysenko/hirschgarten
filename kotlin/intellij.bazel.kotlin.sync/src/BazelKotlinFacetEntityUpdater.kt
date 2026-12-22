@@ -1,8 +1,16 @@
 package org.jetbrains.bazel.sync
 
+import com.intellij.openapi.application.edtWriteAction
+import com.intellij.openapi.application.readAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.RootsChangeRescanningInfo
+import com.intellij.openapi.roots.ex.ProjectRootManagerEx
+import com.intellij.platform.backend.workspace.workspaceModel
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
 import com.intellij.platform.workspace.jps.entities.modifyModuleEntity
 import com.intellij.platform.workspace.storage.MutableEntityStorage
+import com.intellij.platform.workspace.storage.entities
+import com.intellij.workspaceModel.ide.legacyBridge.findModule
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.bazel.workspace.importer.KotlinFacetEntityUpdater
 import org.jetbrains.bazel.workspace.importer.KotlinOptions
@@ -12,10 +20,12 @@ import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2NativeCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.KotlinWasmCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArguments
+import org.jetbrains.kotlin.config.IKotlinFacetSettings
 import org.jetbrains.kotlin.config.JvmTarget
 import org.jetbrains.kotlin.config.KotlinFacetSettings
 import org.jetbrains.kotlin.config.KotlinModuleKind
 import org.jetbrains.kotlin.config.serializeComponentPlatforms
+import org.jetbrains.kotlin.idea.facet.KotlinFacet
 import org.jetbrains.kotlin.idea.facet.KotlinFacetType
 import org.jetbrains.kotlin.idea.workspaceModel.CompilerArgumentsSerializer
 import org.jetbrains.kotlin.idea.workspaceModel.CompilerSettingsData
@@ -29,6 +39,43 @@ import org.jetbrains.kotlin.platform.wasm.WasmPlatforms
 
 @ApiStatus.Internal
 class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
+  // Kotlin's facet bridge can retain the old source set properties on modules
+  // reused by a resync. Android reads those live properties to locate the
+  // implementing module even after the workspace entities have been updated.
+  override suspend fun refreshSourceSets(project: Project, importedModules: Set<String>) {
+    val snapshot = project.workspaceModel.currentSnapshot
+    val changed = readAction {
+      snapshot.entities<KotlinSettingsEntity>().filter { entity ->
+        val module = entity.module
+        if (module.name !in importedModules) return@filter false
+        val live = module.findModule(snapshot)?.let { KotlinFacet.get(it) }?.configuration?.settings ?: return@filter false
+        needsSourceSetRefresh(live, entity)
+      }.map { it.symbolicId }.toList()
+    }
+    if (changed.isEmpty()) return
+    edtWriteAction {
+      val current = project.workspaceModel.currentSnapshot
+      ProjectRootManagerEx.getInstanceEx(project).makeRootsChange({
+        for (id in changed) {
+          val entity = current.resolve(id) ?: continue
+          val module = entity.module.findModule(current) ?: continue
+          val settings = KotlinFacet.get(module)?.configuration?.settings ?: continue
+          if (needsSourceSetRefresh(settings, entity)) {
+            settings.isHmppEnabled = entity.isHmppEnabled
+            settings.kind = entity.kind
+            settings.dependsOnModuleNames = entity.dependsOnModuleNames
+            settings.sourceSetNames = entity.sourceSetNames
+          }
+        }
+      }, RootsChangeRescanningInfo.NO_RESCAN_NEEDED)
+    }
+  }
+
+  private fun needsSourceSetRefresh(settings: IKotlinFacetSettings, entity: KotlinSettingsEntity): Boolean =
+    (entity.isHmppEnabled || settings.isHmppEnabled) &&
+      (settings.isHmppEnabled != entity.isHmppEnabled || settings.kind != entity.kind ||
+        settings.dependsOnModuleNames != entity.dependsOnModuleNames || settings.sourceSetNames != entity.sourceSetNames)
+
   override fun addEntity(
     diff: MutableEntityStorage,
     parentModuleEntity: ModuleEntity,
