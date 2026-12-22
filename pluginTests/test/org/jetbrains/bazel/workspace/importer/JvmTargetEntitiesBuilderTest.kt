@@ -1,11 +1,21 @@
 package org.jetbrains.bazel.workspace.importer
 
+import com.intellij.aspect.lib.AspectConfig
+import com.intellij.aspect.lib.Rules
+import com.intellij.aspect.lib.deployAspectZip
 import com.intellij.java.workspace.entities.javaSettings
 import com.intellij.platform.workspace.jps.entities.ContentRootEntity
+import com.intellij.platform.workspace.jps.entities.FacetEntity
+import com.intellij.platform.workspace.jps.entities.FacetEntityTypeId
+import com.intellij.platform.workspace.jps.entities.LibraryDependency
 import com.intellij.platform.workspace.jps.entities.LibraryEntity
+import com.intellij.platform.workspace.jps.entities.LibraryTypeId
 import com.intellij.platform.workspace.jps.entities.ModuleDependency
 import com.intellij.platform.workspace.jps.entities.ModuleEntity
+import com.intellij.platform.workspace.jps.entities.SdkDependency
+import com.intellij.platform.workspace.jps.entities.SdkId
 import com.intellij.platform.workspace.jps.entities.SourceRootEntity
+import com.intellij.platform.workspace.jps.entities.exModuleOptions
 import com.intellij.platform.workspace.storage.MutableEntityStorage
 import com.intellij.platform.workspace.storage.entities
 import com.intellij.platform.workspace.storage.impl.url.toVirtualFileUrl
@@ -28,6 +38,7 @@ import org.jetbrains.bazel.label.Label
 import org.jetbrains.bazel.magicmetamodel.formatAsModuleName
 import org.jetbrains.bazel.sync.JavaLanguageClass
 import org.jetbrains.bazel.sync.workspace.importer.GlobalNamingContextBuilder
+import org.jetbrains.bazel.sync.workspace.languages.jvm.AndroidBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JvmBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JvmDependency
 import org.jetbrains.bazel.sync.workspace.languages.jvm.KotlinBuildTarget
@@ -54,6 +65,7 @@ import org.jetbrains.bsp.protocol.OutputLocation
 import org.jetbrains.bsp.protocol.StringsCollection
 import org.jetbrains.bsp.protocol.id
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.Path
@@ -485,6 +497,88 @@ internal class JvmTargetEntitiesBuilderTest {
 
   private fun moduleNames(): List<String> = storage.entities<ModuleEntity>().toList().map { it.name }
 
+  @Test
+  fun `the bundled aspect deploys Android and KLIB metadata`(@TempDir workspace: Path) {
+    val destination = Path(".bazelbsp")
+    val mapping = mapOf(Rules.JAVA to "@@rules_java+", Rules.KOTLIN to "@@rules_kotlin+")
+    deployAspectZip(workspace, destination, AspectConfig("9.2.0", mapping, emptySet()))
+    val modules = workspace.resolve(destination).resolve("modules")
+    Files.readString(modules.resolve("jvm_info.bzl")).contains("sdk_platform") shouldBe true
+    Files.readString(modules.resolve("kotlin_info.bzl")).contains("klib_libraries") shouldBe true
+  }
+
+  @Test
+  fun `android import uses the requested SDK and full output jar`(): Unit = timeoutRunBlocking {
+    val base = testBazel.workspaceRoot
+    val jar = base.resolve("libui.jar")
+    val sdk = SdkId("SDK 35", "Android SDK")
+    val target = createTestBuildTarget(
+      id = Label.parse("//ui"),
+      kind = TargetKind(kind = "kt_android_library", ruleType = RuleType.LIBRARY, languageClasses = setOf(JavaLanguageClass.JAVA)),
+      data = listOf(
+        JvmBuildTarget(
+          binaryOutputs = testLocations(listOf(jar)),
+          outputInterfaceJars = testLocations(listOf(base.resolve("ui-ijar.jar"))),
+          android = AndroidBuildTarget(
+            namespace = "example.ui",
+            sdkPlatform = "android-35",
+            isLibrary = true,
+            manifests = testLocations(listOf(base.resolve("src/AndroidManifest.xml"))),
+            resources = testLocations(listOf(base.resolve("src/res/values/strings.xml"), base.resolve("overlay/res/layout/test.xml"))),
+            assets = testLocations(emptyList()),
+            assetsDir = "assets",
+          ),
+        ),
+      ),
+    )
+    val sdks = mapOf("android-36" to SdkId("SDK 36", "Android SDK"), "android-35" to sdk)
+    runImport(listOf(target), android = AndroidFacetBuilder(sdks))
+
+    val module = storage.entities<ModuleEntity>().single()
+    module.dependencies.filterIsInstance<SdkDependency>().single() shouldBe SdkDependency(sdk)
+    module.javaSettings?.compilerOutput shouldBe jar.toVirtualFileUrl(testBazel.virtualFileUrlManager)
+    module.exModuleOptions?.linkedProjectPath.shouldNotBeNull()
+    val facet = storage.entities<FacetEntity>().single()
+    facet.typeId shouldBe FacetEntityTypeId("android")
+    val config = facet.configurationXmlTag.shouldNotBeNull()
+    listOf("example.ui", "src/AndroidManifest.xml", "src/res", "overlay/res", "/assets").forEach {
+      config.contains(it) shouldBe true
+    }
+  }
+
+  @Test
+  fun `a native compilation shares packed and directory libraries without a JVM SDK`(): Unit = timeoutRunBlocking {
+    val base = testBazel.workspaceRoot
+    val data = KotlinBuildTarget(
+      languageVersion = null,
+      apiVersion = null,
+      kotlincOptions = StringsCollection.EMPTY,
+      associates = emptyList(),
+      klibPlatform = "ios_arm64",
+      klibLibraries = testLocations(listOf(base.resolve("ui.klib"))),
+      klibManifests = testLocations(listOf(base.resolve("stdlib/default/manifest"))),
+    )
+    val targets = listOf("//a", "//b").map { name ->
+      createTestBuildTarget(
+        id = Label.parse(name),
+        kind = TargetKind(kind = "ios_library", ruleType = RuleType.LIBRARY, languageClasses = setOf(JavaLanguageClass.KOTLIN)),
+        data = listOf(data),
+      )
+    }
+    runImport(targets)
+
+    storage.entities<ModuleEntity>().toList().shouldHaveSize(2).forEach { module ->
+      module.dependencies.filterIsInstance<SdkDependency>().size shouldBe 0
+      module.dependencies.filterIsInstance<LibraryDependency>().size shouldBe 2
+      module.javaSettings shouldBe null
+    }
+    val libraries = storage.entities<LibraryEntity>().toList().shouldHaveSize(2)
+    libraries.forEach { it.typeId shouldBe LibraryTypeId("kotlin.native") }
+    libraries.map { it.roots.single().url.url }.shouldContainExactlyInAnyOrder(
+      "jar://$base/ui.klib!/", "file://$base/stdlib",
+    )
+  }
+
   private fun kotlinTarget(
     label: Label,
     moduleName: String,
@@ -512,6 +606,7 @@ internal class JvmTargetEntitiesBuilderTest {
   private suspend fun runImport(
     targets: List<BuildTarget>,
     resolved: Map<WorkspaceTargetKey, JvmResolvedTarget> = defaultResolved(targets),
+    android: AndroidFacetBuilder? = null,
   ) {
     val plan = JvmImportPlan(rawTargets = targets, jvmResolved = resolved, resolveLocation = ::resolveProjectLocation)
     val naming = GlobalNamingContextBuilder.create(RepoMappingDisabled)
@@ -534,7 +629,7 @@ internal class JvmTargetEntitiesBuilderTest {
       resolveLocation = ::resolveProjectLocation,
     )
     // JvmTargetEntitiesBuilder writes ctx.libraries (sourced from the resolver) in its phase 0
-    JvmTargetEntitiesBuilder(ctx).writeAll(storage)
+    JvmTargetEntitiesBuilder(ctx) { android }.writeAll(storage)
   }
 
   private fun defaultResolved(targets: List<BuildTarget>): Map<WorkspaceTargetKey, JvmResolvedTarget> {

@@ -1,6 +1,8 @@
 load("@rules_jvm//:jvm.bzl", "jvm_library")
 load("@rules_java//java:java_import.bzl", "java_import")
 
+exports_files(["android_klib.patch"])
+
 ### auto-generated section `build intellij.libraries.bazel.aspect.sdk` start
 
 jvm_library(

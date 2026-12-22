@@ -23,9 +23,16 @@ import org.jetbrains.bazel.test.framework.BazelTestApplication
 import org.jetbrains.bazel.test.framework.testproject.addJavaModule
 import org.jetbrains.bazel.workspace.importer.KotlinOptions
 import org.jetbrains.bsp.protocol.StringsCollection
+import org.jetbrains.kotlin.cli.common.arguments.K2JSCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.K2NativeCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.KotlinWasmCompilerArguments
 import org.jetbrains.kotlin.config.IKotlinFacetSettings
+import org.jetbrains.kotlin.config.serializeComponentPlatforms
 import org.jetbrains.kotlin.idea.facet.KotlinFacetType
+import org.jetbrains.kotlin.platform.js.JsPlatforms
+import org.jetbrains.kotlin.platform.konan.NativePlatforms
+import org.jetbrains.kotlin.platform.wasm.WasmPlatforms
 import org.junit.jupiter.api.Test
 
 @BazelTestApplication
@@ -97,6 +104,46 @@ class BazelKotlinFacetEntityUpdaterTest {
     }
   }
 
+  @Test
+  fun `wasm facet survives workspace model serialization`() = runInEdtAndWait {
+    val settings = klibSettings("wasm_js")
+    settings.targetPlatform shouldBe WasmPlatforms.wasmJs
+    settings.compilerArguments.shouldBeInstanceOf<KotlinWasmCompilerArguments>().wasmTarget shouldBe "wasm-js"
+  }
+
+  @Test
+  fun `wasm wasi facet is distinct from wasm js`() = runInEdtAndWait {
+    val settings = klibSettings("wasm_wasi")
+    settings.targetPlatform shouldBe WasmPlatforms.wasmWasi
+    settings.compilerArguments.shouldBeInstanceOf<KotlinWasmCompilerArguments>().wasmTarget shouldBe "wasm-wasi"
+  }
+
+  @Test
+  fun `javascript facet keeps the module name`() = runInEdtAndWait {
+    val settings = klibSettings("js")
+    settings.targetPlatform?.serializeComponentPlatforms() shouldBe JsPlatforms.defaultJsPlatform.serializeComponentPlatforms()
+    settings.compilerArguments.shouldBeInstanceOf<K2JSCompilerArguments>().moduleName shouldBe "klib"
+  }
+
+  @Test
+  fun `native facet preserves the specific simulator architecture`() = runInEdtAndWait {
+    val settings = klibSettings("ios_simulator_arm64")
+    settings.targetPlatform shouldBe NativePlatforms.nativePlatformByTargetNames(listOf("ios_simulator_arm64"))
+    settings.compilerArguments.shouldBeInstanceOf<K2NativeCompilerArguments>().target shouldBe "ios_simulator_arm64"
+  }
+
+  private fun klibSettings(platform: String) = addToWorkspaceModelAndGetFacet(
+    KotlinBuildTarget(
+      languageVersion = null,
+      apiVersion = null,
+      kotlincOptions = StringsCollection.EMPTY,
+      associates = emptyList(),
+      moduleName = "klib",
+      klibPlatform = platform,
+    ),
+    JvmBuildTarget(),
+  )
+
   private fun addToWorkspaceModelAndGetFacet(
     kotlinBuildTarget: KotlinBuildTarget,
     jvmBuildTarget: JvmBuildTarget,
@@ -131,6 +178,7 @@ class BazelKotlinFacetEntityUpdaterTest {
       apiVersion = kotlinBuildTarget.apiVersion,
       moduleName = kotlinBuildTarget.moduleName,
       kotlincOptions = kotlinBuildTarget.kotlincOptions.asList(),
+      klibPlatform = kotlinBuildTarget.klibPlatform,
     )
     BazelKotlinFacetEntityUpdater().addEntity(
       diff = builder,

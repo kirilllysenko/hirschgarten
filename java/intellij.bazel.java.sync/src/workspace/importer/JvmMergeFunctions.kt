@@ -9,6 +9,7 @@ import org.jetbrains.bazel.sync.workspace.snapshot.mergeLocationCollections
 internal val jvmTargetMergeFunctions = mapOf(
   JvmBuildTarget::class to MergeFunction<JvmBuildTarget> { left, right ->
     return@MergeFunction left.copy(
+      android = left.android ?: right.android,
       binaryOutputs = mergeLocationCollections(left.binaryOutputs, right.binaryOutputs),
       outputInterfaceJars = mergeLocationCollections(left.outputInterfaceJars, right.outputInterfaceJars),
       outputSourceJars = mergeLocationCollections(left.outputSourceJars, right.outputSourceJars),
@@ -21,6 +22,9 @@ internal val jvmTargetMergeFunctions = mapOf(
 
   KotlinBuildTarget::class to MergeFunction<KotlinBuildTarget> { left, right ->
     return@MergeFunction left.copy(
+      klibPlatform = left.klibPlatform ?: right.klibPlatform,
+      klibLibraries = mergeLocationCollections(left.klibLibraries, right.klibLibraries),
+      klibManifests = mergeLocationCollections(left.klibManifests, right.klibManifests),
       associates = (left.associates + right.associates).distinct(),
       stdlibJars = mergeLocationCollections(left.stdlibJars, right.stdlibJars),
       stdlibInferredSourceJars = mergeLocationCollections(left.stdlibInferredSourceJars, right.stdlibInferredSourceJars),

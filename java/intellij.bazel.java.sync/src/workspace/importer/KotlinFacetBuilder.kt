@@ -21,8 +21,9 @@ object KotlinFacetBuilder {
       KotlinOptions(
         languageVersion = it.languageVersion,
         apiVersion = it.apiVersion,
-        moduleName = it.moduleName,
+        moduleName = if (it.klibPlatform != null) it.moduleName ?: parentModuleEntity.name else it.moduleName,
         kotlincOptions = it.kotlincOptions.asList(),
+        klibPlatform = it.klibPlatform,
       )
     }
     ep.addEntity(

@@ -2,6 +2,7 @@ package org.jetbrains.bazel.workspace.sync.jvm
 
 import com.intellij.openapi.project.Project
 import org.jetbrains.bazel.sync.workspace.languages.java.JavaWorkspaceSyncConfig
+import org.jetbrains.bazel.sync.workspace.languages.jvm.AndroidBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JavaProviderData
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JavaToolchainData
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JdepsJar
@@ -17,6 +18,7 @@ import org.jetbrains.bazel.sync.workspace.persistence.type
 
 internal class JvmWorkspaceTypeContributor : WorkspaceTypeContributor  {
   override fun contribute(project: Project): List<WorkspaceTypeEntry> = buildList {
+    type<AndroidBuildTarget>()
     type<JvmBuildTarget>()
     type<KotlinBuildTarget>()
     type<ScalaBuildTarget>()

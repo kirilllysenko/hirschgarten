@@ -3,6 +3,8 @@
 
 # Hirschgarten Project
 
+This fork adds [Android project import and Kotlin KLIB support](docs/android-klib.md) on the `android-klib` branch for IntelliJ IDEA 2026.3.
+
 The Hirschgarten project aims to bring a new approach for Bazel support to IntelliJ IDEA users.
 
 The primary product is the **[Bazel plugin](https://plugins.jetbrains.com/plugin/22977)**, 

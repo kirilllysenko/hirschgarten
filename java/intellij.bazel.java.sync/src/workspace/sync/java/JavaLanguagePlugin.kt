@@ -21,6 +21,7 @@ import org.jetbrains.bazel.server.model.generatedSourcesList
 import org.jetbrains.bazel.server.model.sourcesList
 import org.jetbrains.bazel.sync.JavaLanguageClass
 import org.jetbrains.bazel.sync.workspace.languages.LanguagePlugin
+import org.jetbrains.bazel.sync.workspace.languages.jvm.AndroidBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JavaProviderData
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JavaToolchainData
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JdepsJar
@@ -129,6 +130,19 @@ class JavaLanguagePlugin : LanguagePlugin {
       intellijPluginJars = OutputLocationCollectionBuilder.build(getIntellijPluginJars(target), parser),
       hasExecutableInfo = target.hasExecutableInfo(),
       checkStrictDependencies = targetChecksStrictDeps(target),
+      android = if (jvmTarget.hasAndroid()) {
+        val android = jvmTarget.android
+        AndroidBuildTarget(
+          namespace = android.namespace.ifBlank { null },
+          sdkPlatform = android.sdkPlatform.ifBlank { null },
+          isLibrary = android.isLibrary,
+          manifests = OutputLocationCollectionBuilder.build(android.manifestsList, parser),
+          resources = OutputLocationCollectionBuilder.build(android.resourcesList, parser),
+          assets = OutputLocationCollectionBuilder.build(android.assetsList, parser),
+          assetsDir = android.assetsDir.ifBlank { null },
+        )
+      }
+      else null,
     )
   }
 

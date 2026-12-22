@@ -1,0 +1,223 @@
+diff --git a/common/ide_info.bzl b/common/ide_info.bzl
+--- a/common/ide_info.bzl
++++ b/common/ide_info.bzl
+@@ -57,6 +57,8 @@
+         "env": env,
+         "srcs": artifact_location.from_attr(ctx, "srcs"),
+     }
++    if getattr(fields.get("kotlin_target_info"), "klib_platform", None):
++        info["srcs"] += artifact_location.from_attr(ctx, "shared_srcs")
+     return _write_info_file(target, ctx, key, info)
+ 
+ def _write_info_file(target, ctx, key, info):
+diff --git a/modules/java_info.bzl b/modules/java_info.bzl
+--- a/modules/java_info.bzl
++++ b/modules/java_info.bzl
+@@ -185,6 +185,7 @@
+             intellij_deps.TOOLCHAIN: intellij_deps.collect(ctx, TOOLCHAIN_DEPS),
+         },
+         internal_value = intellij_common.struct(
++            compile_time_jars = target[JavaInfo].transitive_compile_time_jars,
+             java_common = intellij_common.struct(
+                 jars = _get_jvm_outputs(target),
+                 generated_jars = _get_generated_jars(target),
+diff --git a/modules/jvm_info.bzl b/modules/jvm_info.bzl
+--- a/modules/jvm_info.bzl
++++ b/modules/jvm_info.bzl
+@@ -39,8 +39,54 @@
+ 
+     return resources
+ 
+-def _get_jvm_info(ctx):
++def _android_platform(attr):
++    java = intellij_module.lookup_self(attr, intellij_provider.JavaInfo)
++    jars = getattr(java.internal_value, "compile_time_jars", None) if java else None
++    if jars:
++        for jar in jars.to_list():
++            if jar.basename == "android.jar" and "/platforms/android-" in jar.path:
++                return jar.dirname.split("/")[-1]
++    return None
++
++def _android_info(ctx, attr, sync_files):
++    if ctx.rule.kind not in [
++        "android_library",
++        "kt_android_library",
++        "android_binary",
++        "kt_android_binary",
++        "android_local_test",
++        "kt_android_local_test",
++        "android_test",
++    ]:
++        return None
++
++    namespace = getattr(ctx.rule.attr, "custom_package", None) or getattr(ctx.rule.attr, "namespace", None)
++    manifests = [f for dep in intellij_common.attr_as_label_list(ctx, "manifest") for f in dep.files.to_list()]
++    if not manifests and namespace and ctx.rule.kind.endswith("_library"):
++        # The non-Gradle Android project system reads the package from a manifest,
++        # even for Kotlin libraries where Bazel only requires a custom_package.
++        manifest = ctx.actions.declare_file(ctx.label.name + ".intellij/AndroidManifest.xml")
++        package = namespace.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
++        ctx.actions.write(manifest, '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s"/>' % package)
++        manifests.append(manifest)
++
++    sync_files.extend(manifests)
++    resources = [f for dep in intellij_common.attr_as_label_list(ctx, "resource_files") for f in dep.files.to_list()]
++    assets = [f for dep in intellij_common.attr_as_label_list(ctx, "assets") for f in dep.files.to_list()]
++    sync_files.extend(resources + assets)
+     return intellij_common.struct(
++        namespace = namespace,
++        sdk_platform = _android_platform(attr),
++        manifests = artifact_location.from_files(manifests),
++        resources = artifact_location.from_files(resources),
++        assets = artifact_location.from_files(assets),
++        assets_dir = getattr(ctx.rule.attr, "assets_dir", None),
++        is_library = ctx.rule.kind.endswith("_library"),
++    )
++
++def _get_jvm_info(ctx, android):
++    return intellij_common.struct(
++        android = android,
+         args = intellij_common.attr_as_list(ctx, "args"),
+         main_class = getattr(ctx.rule.attr, "main_class", None),
+         test_class = getattr(ctx.rule.attr, "test_class", None),
+@@ -53,9 +99,14 @@
+     if not any([intellij_module.lookup_self(attr, it) for it in intellij_provider.JVM]):
+         return None
+ 
++    sync_files = []
++    android = _android_info(ctx, attr, sync_files)
++    outputs = intellij_output_groups.from_files(_get_resources(ctx), include_sync = False)
++    if sync_files:
++        outputs[intellij_output_groups.SYNC] = depset(sync_files)
+     return intellij_module.result(
+-        value = _get_jvm_info(ctx),
+-        outputs = intellij_output_groups.from_files(_get_resources(ctx), include_sync = False),
++        value = _get_jvm_info(ctx, android),
++        outputs = outputs,
+     )
+ 
+ _aspect = intellij_module.aspect(
+diff --git a/modules/kotlin_info.bzl b/modules/kotlin_info.bzl
+--- a/modules/kotlin_info.bzl
++++ b/modules/kotlin_info.bzl
+@@ -258,7 +258,62 @@
+         resolve_files += generated.class_jars + generated.source_jars
+     return intellij_output_groups.from_files(resolve_files, build_transitive = transitives)
+ 
++# Custom KLIB rules need not load rules_kotlin or expose a Java provider.
++def _klib_info(target, ctx):
++    platform = getattr(ctx.rule.attr, "platform", None)
++    if type(platform) != "string" or not platform or DefaultInfo not in target:
++        return None
++    # A prebuilt import is a dependency, not another compilation owning sources.
++    if not (getattr(ctx.rule.attr, "srcs", None) or getattr(ctx.rule.attr, "shared_srcs", None)):
++        return None
++    if not any([file.extension == "klib" for file in target[DefaultInfo].files.to_list()]):
++        return None
++
++    # Local compilations are module dependencies. Filegroups and imports supply
++    # packed libraries, including the transitive artifacts of Maven filegroups.
++    direct = []
++    transitive = []
++    for name in ["deps", "exports", "libraries", "friend"]:
++        for dep in intellij_common.attr_as_label_list(ctx, name):
++            kotlin = intellij_module.lookup_target(dep, intellij_provider.KotlinInfo)
++            if getattr(kotlin, "klibs", None) != None:
++                transitive.append(kotlin.klibs)
++            else:
++                direct.extend([f for f in dep.files.to_list() if f.extension == "klib"])
++
++    libraries = depset(direct, transitive = transitive)
++    # Kotlin/Native distributions ship the stdlib and target SDK as directories.
++    manifests = []
++    if platform not in ["js", "wasm_js", "wasm_wasi"]:
++        for compiler in intellij_common.attr_as_label_list(ctx, "_compiler"):
++            manifests.extend([
++                f
++                for f in compiler.files.to_list()
++                if f.path.endswith("/default/manifest") and
++                   ("/klib/common/" in f.path or "/klib/platform/%s/" % platform in f.path)
++            ])
++
++    return intellij_module.result(
++        value = intellij_common.struct(
++            module_name = getattr(ctx.rule.attr, "module_name", None),
++            klib_platform = platform,
++            klib_libraries = artifact_location.from_depset(libraries),
++            klib_manifests = artifact_location.from_files(manifests),
++            associated_targets = intellij_common.target_keys_from(intellij_common.attr_as_label_list(ctx, "friend")),
++        ),
++        outputs = intellij_output_groups.from_files(direct + manifests),
++        dependencies = {
++            intellij_deps.COMPILE_TIME: intellij_deps.collect(ctx, ["friend", "libraries"]),
++            intellij_deps.EXPORTED_COMPILE_TIME: intellij_deps.collect(ctx, ["exports"]),
++        },
++        cross_target_internal_value = struct(klibs = libraries),
++    )
++
+ def _implementation(target, ctx, attr):
++    klib = _klib_info(target, ctx)
++    if klib:
++        return klib
++
+     if not KtJvmInfo in target:
+         return None
+ 
+diff --git a/private/rules/java_resource_jar.bzl b/private/rules/java_resource_jar.bzl
+--- a/private/rules/java_resource_jar.bzl
++++ b/private/rules/java_resource_jar.bzl
+@@ -12,8 +12,6 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-load("//common:artifact_location.bzl", "artifact_location")
+-
+ def _java_resource_jar_impl(ctx):
+     args = ctx.actions.args()
+     args.add("c")
+@@ -21,7 +19,12 @@
+ 
+     entries = {}
+     for file in ctx.files.srcs:
+-        path = artifact_location.from_file(file).relative_path
++        # When the SDK is an external dependency its generated files are rooted
++        # under bazel-out/.../bin/external/<repo>. Keep classpath resources at
++        # the same names used by deployAspectZip in both build layouts.
++        path = file.short_path
++        if path.startswith("../"):
++            path = path.split("/", 2)[2]
+         if path in entries:
+             fail("conflicting resources for %s: %s and %s" % (path, entries[path].path, file.path))
+ 
+diff --git a/sdk/proto/ide_info.proto b/sdk/proto/ide_info.proto
+--- a/sdk/proto/ide_info.proto
++++ b/sdk/proto/ide_info.proto
+@@ -192,7 +192,18 @@
+   repeated ArtifactLocation source_jars = 3;
+ }
+ 
++message AndroidTargetInfo {
++  string namespace = 1;
++  repeated ArtifactLocation manifests = 2;
++  repeated ArtifactLocation resources = 3;
++  repeated ArtifactLocation assets = 4;
++  string assets_dir = 5;
++  bool is_library = 6;
++  string sdk_platform = 7;
++}
++
+ message JvmTargetInfo {
++  AndroidTargetInfo android = 61;
+   repeated string jvm_flags = 7;
+   string main_class = 8;
+   repeated string args = 9;
+@@ -258,6 +269,9 @@
+   repeated JvmOutputs stdlib_jars = 501;
+   repeated KotlincPluginInfo kotlinc_plugin_infos = 600;
+   string module_name = 700;
++  string klib_platform = 701;
++  repeated ArtifactLocation klib_libraries = 702;
++  repeated ArtifactLocation klib_manifests = 703;
+   // use exported_compiler_plugin_targets instead
+   repeated TargetKey exported_compiler_plugin_targets = 602;
+ }

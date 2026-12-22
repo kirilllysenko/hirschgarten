@@ -31,6 +31,42 @@ java_library(
     resources = glob(["compat/hirschgarten/resources/**/*"]),
 )
 
+_TEST_DEPS = [
+    # do not sort,
+    "//intellij.bazel.bazelisk:bazelisk",
+    "//misc/intellij.bazel.bytecodeViewer:bazel-bytecodeViewer",
+    "//intellij.bazel.commons:commons",
+    "//intellij.bazel.backend:backend",
+    "//intellij.bazel.core:core",
+    "//intellij.bazel.core.performancePlugin:core-performancePlugin",
+    "//intellij.bazel.languages:languages",
+    "//misc/intellij.bazel.coverage:bazel-coverage",
+    "//misc/intellij.bazel.coverage.performancePlugin:bazel-coverage-performancePlugin",
+    "//misc/intellij.bazel.devkit:bazel-devkit",
+    "//golang/intellij.bazel.golang.common:bazel-golang-common",
+    "//golang/intellij.bazel.golang.backend:bazel-golang-backend",
+    "//golang/intellij.bazel.golang.core:bazel-golang-core",
+    "//java/intellij.bazel.java.core:bazel-java-core",
+    "//java/intellij.bazel.java.common.performancePlugin:bazel-java-common-performancePlugin",
+    "//java/intellij.bazel.java.coverage:bazel-java-coverage",
+    "//kotlin/intellij.bazel.kotlin.common:bazel-kotlin-common",
+    "//kotlin/intellij.bazel.kotlin.common.performancePlugin:bazel-kotlin-common-performancePlugin",
+    "//kotlin/intellij.bazel.kotlin.coverage:bazel-kotlin-coverage",
+    "//intellij.bazel.plugin:plugin",
+    "//intellij.bazel.projectview:projectview",
+    "//protobuf",
+    "//misc/intellij.bazel.protoedit:bazel-protoedit",
+    "//python/intellij.bazel.python.common:bazel-python-common",
+    "//python/intellij.bazel.python.common.performancePlugin:bazel-python-common-performancePlugin",
+    "//misc/intellij.bazel.remoteDevelopment:bazel-remoteDevelopment",
+    "//kotlin/intellij.bazel.kotlin.sync:bazel-kotlin-sync",
+    "//java/intellij.bazel.java.sync:bazel-java-sync",
+    "//python/backend",
+    "//aspect-sdk:libraries-bazel-aspect-sdk",
+    "//java/intellij.bazel.java.common:bazel-java-common",
+    "//misc/intellij.bazel.sh:bazel-sh",
+]
+
 jvm_library(
     name = "pluginTests_test_lib",
     testonly = True,
@@ -59,40 +95,35 @@ jvm_library(
     runtime_deps = [
         ":pluginTests_compat_resources",
     ],
-    deps = [
-        # do not sort,
-        "//intellij.bazel.bazelisk:bazelisk",
-        "//misc/intellij.bazel.bytecodeViewer:bazel-bytecodeViewer",
-        "//intellij.bazel.commons:commons",
-        "//intellij.bazel.backend:backend",
-        "//intellij.bazel.core:core",
-        "//intellij.bazel.core.performancePlugin:core-performancePlugin",
-        "//intellij.bazel.languages:languages",
-        "//misc/intellij.bazel.coverage:bazel-coverage",
-        "//misc/intellij.bazel.coverage.performancePlugin:bazel-coverage-performancePlugin",
-        "//misc/intellij.bazel.devkit:bazel-devkit",
-        "//golang/intellij.bazel.golang.common:bazel-golang-common",
-        "//golang/intellij.bazel.golang.backend:bazel-golang-backend",
-        "//golang/intellij.bazel.golang.core:bazel-golang-core",
-        "//java/intellij.bazel.java.core:bazel-java-core",
-        "//java/intellij.bazel.java.common.performancePlugin:bazel-java-common-performancePlugin",
-        "//java/intellij.bazel.java.coverage:bazel-java-coverage",
-        "//kotlin/intellij.bazel.kotlin.common:bazel-kotlin-common",
-        "//kotlin/intellij.bazel.kotlin.common.performancePlugin:bazel-kotlin-common-performancePlugin",
-        "//kotlin/intellij.bazel.kotlin.coverage:bazel-kotlin-coverage",
-        "//intellij.bazel.plugin:plugin",
-        "//intellij.bazel.projectview:projectview",
-        "//protobuf",
-        "//misc/intellij.bazel.protoedit:bazel-protoedit",
-        "//python/intellij.bazel.python.common:bazel-python-common",
-        "//python/intellij.bazel.python.common.performancePlugin:bazel-python-common-performancePlugin",
-        "//misc/intellij.bazel.remoteDevelopment:bazel-remoteDevelopment",
-        "//kotlin/intellij.bazel.kotlin.sync:bazel-kotlin-sync",
-        "//java/intellij.bazel.java.sync:bazel-java-sync",
-        "//python/backend",
-        "//aspect-sdk:libraries-bazel-aspect-sdk",
-        "//java/intellij.bazel.java.common:bazel-java-common",
-        "//misc/intellij.bazel.sh:bazel-sh",
+    deps = _TEST_DEPS,
+)
+
+# Build these import tests independently of unrelated language-specific fixtures.
+jvm_library(
+    name = "android_klib_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "test/org/jetbrains/bazel/kotlin/sync/BazelKotlinFacetEntityUpdaterTest.kt",
+            "test/org/jetbrains/bazel/workspace/importer/JvmTargetEntitiesBuilderTest.kt",
+            "test/org/jetbrains/bazel/ui/console/task/TaskConsoleTest.kt",  # TestConsoleService uses TestTaskConsole
+            "testFixtures/**/*.kt",
+            "compat/hirschgarten/**/*.kt",
+        ],
+        exclude = ["testFixtures/**/GoUtil.kt"],
+    ),
+    module_name = "intellij.bazel.pluginTests",
+    resource_jars = [":pluginTests_test_resources"],
+    runtime_deps = [":pluginTests_compat_resources"],
+    deps = _TEST_DEPS,
+)
+
+jps_test(
+    name = "android_klib_test",
+    runtime_deps = [
+        ":android_klib_test_lib",
+        "//intellij.bazel.plugin:plugin_xml_with_versions",
+        "//intellij.bazel.resource:resource",
     ],
 )
 

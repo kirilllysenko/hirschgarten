@@ -80,6 +80,9 @@ class KotlinLanguagePlugin : LanguagePlugin {
         stdlibInferredSourceJars = OutputLocationCollectionBuilder.build(ktStdlibSources, server.outputParser),
         exportedCompilerPluginTargetsList = kotlinTarget.exportedCompilerPluginTargetsList.map { it.toWorkspaceTargetKey() },
         kspSourceJars = OutputLocationCollectionBuilder.build(kspSourceJars, server.outputParser),
+        klibPlatform = kotlinTarget.klibPlatform.ifBlank { null },
+        klibLibraries = OutputLocationCollectionBuilder.build(kotlinTarget.klibLibrariesList, server.outputParser),
+        klibManifests = OutputLocationCollectionBuilder.build(kotlinTarget.klibManifestsList, server.outputParser),
       ),
     )
   }

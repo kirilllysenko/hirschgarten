@@ -38,6 +38,7 @@ import org.jetbrains.bazel.sync.includesKotlin
 import org.jetbrains.bazel.sync.isJvmTarget
 import org.jetbrains.bazel.sync.workspace.importer.GlobalNamingContext
 import org.jetbrains.bazel.sync.workspace.importer.GlobalNamingContext.NameSpace
+import org.jetbrains.bazel.sync.workspace.languages.jvm.AndroidBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.JvmBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.KotlinBuildTarget
 import org.jetbrains.bazel.sync.workspace.languages.jvm.ScalaBuildTarget
@@ -129,12 +130,16 @@ private val TARGET_KEY_COMPARATOR = compareBy<WorkspaceTargetKey> { it.label }
  * then writes all entities sequentially.
  */
 @ApiStatus.Internal
-class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
+class JvmTargetEntitiesBuilder(
+  private val ctx: ImportContext,
+  private val androidFacetProvider: suspend () -> AndroidFacetBuilder? = { AndroidFacetBuilder.create() },
+) {
   private val javaModuleType = ModuleTypeId("JAVA_MODULE")
   private val resolverParallelism = Runtime.getRuntime().availableProcessors() * 2
   private val resolverBatchSize = 512
 
   suspend fun writeAll(storage: MutableEntityStorage): Unit = coroutineScope {
+    val android = if (ctx.targets.any { it.findBuildData<JvmBuildTarget>()?.android != null }) androidFacetProvider() else null
     val resolvedTargets = AtomicInteger()
 
     ctx.progressReporter?.details(null)
@@ -179,7 +184,7 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
       .thenBy { (_, plan) -> plan.moduleName }
     plans.sortedWith(comparator)
       .forEachIndexed { index, (target, plan) ->
-        writeOne(target, plan, writtenNames, storage)
+        writeOne(target, plan, writtenNames, storage, android)
         ctx.progressReporter?.fraction((index + 1).toDouble() / plans.size)
       }
 
@@ -220,12 +225,14 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
     val associates = kotlinTarget?.associates?.distinct()
       ?.mapNotNull { ctx.moduleNamesByKey[it.copy(aspectIds = WorkspaceAspectIds.EMPTY)] }.orEmpty()
 
+    val android = target.findBuildData<JvmBuildTarget>()?.android
+    val hasAndroidContent = android != null && (!android.manifests.isEmpty() || !android.resources.isEmpty() || !android.assets.isEmpty())
     val hasSources = !target.sources.isEmpty()
     val hasResources = !target.resources.isEmpty()
     val isJavaKotlin = target.kind.includesJava() || target.kind.includesKotlin()
 
     return when {
-      !hasSources && !hasResources && isJavaKotlin ->
+      !hasSources && !hasResources && !hasAndroidContent && kotlinTarget?.klibPlatform == null && isJavaKotlin ->
         TargetPlan.WithoutSources(moduleName, resolvedDeps, jdkName, javaLangVersion)
 
       target.kind.includesKotlin() && KotlinFacetEntityUpdater.ep.extensionList.isEmpty() ->
@@ -264,6 +271,8 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
           jvmBinaryJars = jvmBinaryJars,
           scalaTarget = scalaTarget,
           kotlinTarget = kotlinTarget,
+          androidTarget = android,
+          baseDirectory = baseDirectory,
           associates = associates,
           mainSourceRoots = mainSourceRoots,
           resourceRoots = resourceRoots,
@@ -278,13 +287,14 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
     plan: TargetPlan,
     writtenNames: MutableSet<String>,
     storage: MutableEntityStorage,
+    android: AndroidFacetBuilder?,
   ) {
     if (!writtenNames.add(plan.moduleName)) {
       return
     }
     when (plan) {
       is TargetPlan.WithoutSources -> writeWithoutSources(target, plan, storage)
-      is TargetPlan.Full -> writeFull(target, plan, storage)
+      is TargetPlan.Full -> writeFull(target, plan, storage, android)
     }
   }
 
@@ -305,19 +315,37 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
     target: BuildTarget,
     plan: TargetPlan.Full,
     storage: MutableEntityStorage,
+    android: AndroidFacetBuilder?,
   ) {
+    val androidTarget = plan.androidTarget?.takeIf { android != null }
+    val klib = plan.kotlinTarget?.takeIf { it.klibPlatform != null }
     val scalaSdkDep = plan.scalaTarget?.takeIf { scalaSdkExtensionExists() }
       ?.let { toLibraryDependency(libraryName = it.scalaVersion.scalaVersionToScalaSdkName(), exported = false) }
     val associatesDeps = plan.associates.map { moduleDependency(it, exported = true) }
     val deps = buildList {
-      addAll(this@JvmTargetEntitiesBuilder.baseDependencies(plan.jdkName))
+      val androidSdk = androidTarget?.let { android?.sdkFor(it.sdkPlatform) }
+      addAll(this@JvmTargetEntitiesBuilder.baseDependencies(plan.jdkName.takeIf { klib == null && androidSdk == null }))
+      if (androidSdk != null) add(SdkDependency(androidSdk))
+      if (klib != null) {
+        addAll(KlibLibraryBuilder.write(klib, ctx.resolveLocation, ctx.virtualFileUrlManager, ctx.entitySource, storage))
+      }
       addAll(this@JvmTargetEntitiesBuilder.dependenciesAsItems(plan.moduleName, plan.resolvedDeps, scalaSdkDep))
       addAll(associatesDeps)
     }
 
     val defaultRootTypeId = if (target.kind.ruleType == RuleType.TEST) JAVA_TEST_SOURCE_ROOT_TYPE else JAVA_SOURCE_ROOT_TYPE
-    val moduleEntity = addModuleEntity(target, plan.moduleName, plan.resolvedDeps, defaultRootTypeId, deps, storage)
-    addJavaModuleSettings(moduleEntity, plan.javaLangVersion, storage)
+    val moduleEntity = addModuleEntity(
+      target, plan.moduleName, plan.resolvedDeps, defaultRootTypeId, if (klib == null) deps else deps.distinct(), storage,
+      linkedProjectPath = plan.baseDirectory.takeIf { androidTarget != null },
+    )
+    if (klib == null) {
+      // Android's ProductionModuleClassFileFinder accepts a file URL to a full JAR.
+      val output = plan.jvmBinaryJars.firstOrNull()?.takeIf { androidTarget != null }
+      addJavaModuleSettings(moduleEntity, plan.javaLangVersion, storage, output)
+    }
+    if (androidTarget != null) {
+      android?.write(androidTarget, plan.baseDirectory, ctx.resolveLocation, moduleEntity, storage)
+    }
 
     if (plan.scalaTarget != null) {
       ScalaAddendumBuilder.write(plan.scalaTarget, ctx.resolveLocation, moduleEntity, ctx.virtualFileUrlManager, storage)
@@ -353,6 +381,7 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
     defaultRootTypeId: SourceRootTypeId,
     dependencies: List<ModuleDependencyItem>,
     storage: MutableEntityStorage,
+    linkedProjectPath: Path? = null,
   ): ModuleEntity {
     val entitySource = toEntitySource(target.kind, moduleName)
     return storage.addEntity(
@@ -375,17 +404,24 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
           entitySource = entitySource,
         ) {
           externalSystem = BazelPluginConstants.ID
+          this.linkedProjectPath = linkedProjectPath?.toString()
         }
       },
     )
   }
 
-  private fun addJavaModuleSettings(parent: ModuleEntity, javaLanguageVersion: String?, storage: MutableEntityStorage) {
+  private fun addJavaModuleSettings(
+    parent: ModuleEntity,
+    javaLanguageVersion: String?,
+    storage: MutableEntityStorage,
+    output: Path?,
+  ) {
     val entity = JavaModuleSettingsEntity(
       inheritedCompilerOutput = false,
       excludeOutput = true,
       entitySource = parent.entitySource,
     ) {
+      this.compilerOutput = output?.toResolvedVirtualFileUrl(ctx.virtualFileUrlManager)
       this.languageLevelId = LanguageLevel.parse(javaLanguageVersion)?.name
     }
     storage.modifyModuleEntity(parent) {
@@ -478,6 +514,8 @@ class JvmTargetEntitiesBuilder(private val ctx: ImportContext) {
       val jvmBinaryJars: List<Path>,
       val scalaTarget: ScalaBuildTarget?,
       val kotlinTarget: KotlinBuildTarget?,
+      val androidTarget: AndroidBuildTarget?,
+      val baseDirectory: Path,
       val associates: List<String>,
       override val mainSourceRoots: List<SourceRootBuilder.ResolvedSourceRoot>,
       val resourceRoots: List<ResourceRootBuilder.ResolvedResourceRoot>,

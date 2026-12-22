@@ -6,7 +6,11 @@ import com.intellij.platform.workspace.storage.MutableEntityStorage
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.bazel.workspace.importer.KotlinFacetEntityUpdater
 import org.jetbrains.bazel.workspace.importer.KotlinOptions
+import org.jetbrains.kotlin.cli.common.arguments.CommonCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.K2JSCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.K2NativeCompilerArguments
+import org.jetbrains.kotlin.cli.common.arguments.KotlinWasmCompilerArguments
 import org.jetbrains.kotlin.cli.common.arguments.parseCommandLineArguments
 import org.jetbrains.kotlin.config.JvmTarget
 import org.jetbrains.kotlin.config.KotlinFacetSettings
@@ -18,7 +22,10 @@ import org.jetbrains.kotlin.idea.workspaceModel.CompilerSettingsData
 import org.jetbrains.kotlin.idea.workspaceModel.KotlinSettingsEntity
 import org.jetbrains.kotlin.idea.workspaceModel.KotlinSettingsEntityBuilder
 import org.jetbrains.kotlin.idea.workspaceModel.kotlinSettings
+import org.jetbrains.kotlin.platform.js.JsPlatforms
 import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
+import org.jetbrains.kotlin.platform.konan.NativePlatforms
+import org.jetbrains.kotlin.platform.wasm.WasmPlatforms
 
 @ApiStatus.Internal
 class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
@@ -29,25 +36,37 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
     isTestModule: Boolean,
     associates: Set<String>,
   ) {
-    val compilerArguments = kotlinOptions?.kotlincOptions?.toK2JVMCompilerArguments(kotlinOptions)
+    val compilerArguments = kotlinOptions?.compilerArguments()
     val kotlinSettingsEntity =
       calculateKotlinSettingsEntity(compilerArguments, parentModuleEntity, isTestModule, associates)
     diff.addKotlinSettingsEntity(parentModuleEntity, kotlinSettingsEntity)
   }
 
-  private fun List<String>.toK2JVMCompilerArguments(
-    kotlinOptions: KotlinOptions,
-  ) = parseCommandLineArguments(K2JVMCompilerArguments::class, this).apply {
-    kotlinOptions.languageVersion?.let { languageVersion = it }
-    kotlinOptions.apiVersion?.let { apiVersion = it }
-    moduleName = kotlinOptions.moduleName
-
-    autoAdvanceLanguageVersion = false
-    autoAdvanceApiVersion = false
+  private fun KotlinOptions.compilerArguments(): CommonCompilerArguments {
+    val arguments = when (val platform = klibPlatform) {
+      null -> parseCommandLineArguments(K2JVMCompilerArguments::class, kotlincOptions).apply {
+        moduleName = this@compilerArguments.moduleName
+      }
+      "js" -> K2JSCompilerArguments().apply { moduleName = this@compilerArguments.moduleName }
+      "wasm_js", "wasm_wasi" -> KotlinWasmCompilerArguments().apply {
+        moduleName = this@compilerArguments.moduleName
+        wasmTarget = platform.replace('_', '-')
+      }
+      else -> K2NativeCompilerArguments().apply {
+        moduleName = this@compilerArguments.moduleName
+        target = platform
+        produce = "library"
+      }
+    }
+    languageVersion?.let { arguments.languageVersion = it }
+    apiVersion?.let { arguments.apiVersion = it }
+    arguments.autoAdvanceLanguageVersion = false
+    arguments.autoAdvanceApiVersion = false
+    return arguments
   }
 
   private fun calculateKotlinSettingsEntity(
-    compilerArguments: K2JVMCompilerArguments?,
+    compilerArguments: CommonCompilerArguments?,
     parentModuleEntity: ModuleEntity,
     isTestModule: Boolean,
     associates: Set<String>,
@@ -84,11 +103,15 @@ class BazelKotlinFacetEntityUpdater : KotlinFacetEntityUpdater {
         copyJsLibraryFiles = false,
         outputDirectoryForJsLibraryFiles = "",
       )
-    this.targetPlatform = compilerArguments?.jvmTarget?.let { jvmTargetString ->
-      JvmTarget.fromString(jvmTargetString)?.let { jvmTarget ->
-        JvmPlatforms.jvmPlatformByTargetVersion(jvmTarget).serializeComponentPlatforms()
+    this.targetPlatform = when (compilerArguments) {
+      is K2JVMCompilerArguments -> compilerArguments.jvmTarget?.let { JvmTarget.fromString(it) }?.let {
+        JvmPlatforms.jvmPlatformByTargetVersion(it)
       }
-    } ?: ""
+      is K2NativeCompilerArguments -> NativePlatforms.nativePlatformByTargetNames(listOfNotNull(compilerArguments.target))
+      is KotlinWasmCompilerArguments -> if (compilerArguments.wasmTarget == "wasm-wasi") WasmPlatforms.wasmWasi else WasmPlatforms.wasmJs
+      is K2JSCompilerArguments -> JsPlatforms.defaultJsPlatform
+      else -> null
+    }?.serializeComponentPlatforms() ?: ""
   }
 
   private fun MutableEntityStorage.addKotlinSettingsEntity(

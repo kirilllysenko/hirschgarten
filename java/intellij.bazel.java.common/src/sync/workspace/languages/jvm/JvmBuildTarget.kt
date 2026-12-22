@@ -29,8 +29,20 @@ data class JvmBuildTarget(
   val jdepsJars: List<JdepsJar> = emptyList(),
   val intellijPluginJars: OutputLocationCollection = OutputLocationCollection.EMPTY,
   val hasExecutableInfo: Boolean = false,
+  val android: AndroidBuildTarget? = null,
   val checkStrictDependencies: StrictDependencyCheckedType = StrictDependencyCheckedType.OFF,
 ) : BuildTargetData
+
+@ApiStatus.Internal
+data class AndroidBuildTarget(
+  val namespace: String?,
+  val sdkPlatform: String?,
+  val isLibrary: Boolean,
+  val manifests: OutputLocationCollection,
+  val resources: OutputLocationCollection,
+  val assets: OutputLocationCollection,
+  val assetsDir: String?,
+)
 
 @ApiStatus.Internal
 data class KotlinBuildTarget(
@@ -42,7 +54,10 @@ data class KotlinBuildTarget(
   val stdlibJars: OutputLocationCollection = OutputLocationCollection.EMPTY,
   val stdlibInferredSourceJars: OutputLocationCollection = OutputLocationCollection.EMPTY,
   val exportedCompilerPluginTargetsList: List<WorkspaceTargetKey> = emptyList(),
-  val kspSourceJars: OutputLocationCollection = OutputLocationCollection.EMPTY
+  val kspSourceJars: OutputLocationCollection = OutputLocationCollection.EMPTY,
+  val klibPlatform: String? = null,
+  val klibLibraries: OutputLocationCollection = OutputLocationCollection.EMPTY,
+  val klibManifests: OutputLocationCollection = OutputLocationCollection.EMPTY,
 ) : BuildTargetData
 
 @ApiStatus.Internal

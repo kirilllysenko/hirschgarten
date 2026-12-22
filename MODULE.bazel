@@ -18,6 +18,8 @@ bazel_dep(name = "intellij_aspect_sdk")
 git_override(
     module_name = "intellij_aspect_sdk",
     commit = "980363c96ff6bf6690cd3421fedb3d5faf0bf99d",
+    patches = ["//aspect-sdk:android_klib.patch"],
+    patch_strip = 1,
     remote = "https://github.com/JetBrains/intellij-aspect.git",
 )
 
