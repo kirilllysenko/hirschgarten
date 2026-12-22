@@ -14,6 +14,9 @@
   <extensions defaultExtensionNs="com.android.project">
     <projectsystem implementation="org.jetbrains.bazel.android.BazelAndroidProjectSystemProvider" order="first"/>
   </extensions>
+  <extensions defaultExtensionNs="com.android.tools.idea">
+    <rendering.tokens.buildSystemFilePreviewServices implementation="org.jetbrains.bazel.android.BazelFilePreviewServices"/>
+  </extensions>
   <extensions defaultExtensionNs="com.intellij">
     <programRunner id="BazelComposePreview" order="first, before DefaultStudioProgramRunner"
                    implementation="org.jetbrains.bazel.android.BazelPreviewRunner"/>

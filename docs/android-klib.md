@@ -9,7 +9,8 @@ The standalone build uses the Android plugin matching the target IDE as a compil
 ```sh
 export ANDROID_IDE_PLUGIN_HOME="/path/to/plugins/android"
 bazel build --repo_env=ANDROID_IDE_PLUGIN_HOME //:plugin-bazel_zip
-bazel test --repo_env=ANDROID_IDE_PLUGIN_HOME //pluginTests:android_klib_test --test_output=errors
+bazel test --repo_env=ANDROID_IDE_PLUGIN_HOME --test_output=errors \
+  //pluginTests:android_klib_test //intellij.bazel.android:preview_services_test
 ```
 
 The ZIP is at `out/bazel-bin/plugin-bazel.zip`. It uses the same plugin ID as the Marketplace Bazel plugin, so installing it replaces that plugin in the selected IDE profile. Use a separate profile to try the fork alongside a normal installation.
@@ -28,6 +29,8 @@ With the Android facet type registered, the importer assigns the matching Androi
 Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. The library's own compiled code still requires a Bazel build.
 
 For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Gradle variants are outside this integration.
+
+The editor looks up preview services twice. `BazelFilePreviewServices` handles the Bazel project system and delegates target creation to Android. Android's default service handles the resulting facet-backed target. Each lookup requires exactly one match.
 
 ### Run Preview on Android
 
@@ -49,7 +52,7 @@ A source rule qualifies when it declares a string `platform`, has `srcs` or `sha
 * For Kotlin/Native, an optional `_compiler` distribution supplies the unpacked standard library and target-specific platform libraries under `klib/common` and `klib/platform/<target>`.
 * Each compilation gets its own Kotlin platform and compiler arguments. The importer reuses typed project libraries across modules and leaves the JVM SDK off KLIB modules.
 
-The focused tests cover bundled aspect deployment, workspace entities, SDK and JAR selection, typed library reuse, Kotlin facet serialization, preview target resolution and before-run task replacement. The Android module test injects an SDK registry into the importer. It does not run the Android renderer.
+The focused tests cover bundled aspect deployment, workspace entities, SDK and JAR selection, typed library reuse, Kotlin facet serialization, preview target resolution and before-run task replacement. The preview services test checks the module descriptor and both editor lookups against the Android plugin. To verify rendering, open a preview in **Split** and check that the composable appears before using **Run Preview**.
 
 ## Maintaining the aspect
 
