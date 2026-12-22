@@ -13,6 +13,9 @@ community_stub = use_repo_rule("//rules_intellij:community_stub.bzl", "community
 # generated BUILD.bazel files load monorepo macros from @community
 community_stub(name = "community")
 
+android_ide_api = use_repo_rule("//rules_intellij:android_ide_api.bzl", "android_ide_api")
+android_ide_api(name = "android_ide_api")
+
 # dependency on the new aspect's sdk
 bazel_dep(name = "intellij_aspect_sdk")
 git_override(

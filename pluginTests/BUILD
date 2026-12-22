@@ -33,6 +33,7 @@ java_library(
 
 _TEST_DEPS = [
     # do not sort,
+    "//intellij.bazel.android:bazel-android",
     "//intellij.bazel.bazelisk:bazelisk",
     "//misc/intellij.bazel.bytecodeViewer:bazel-bytecodeViewer",
     "//intellij.bazel.commons:commons",
@@ -104,6 +105,7 @@ jvm_library(
     testonly = True,
     srcs = glob(
         [
+            "test/org/jetbrains/bazel/android/BazelPreviewTest.kt",
             "test/org/jetbrains/bazel/kotlin/sync/BazelKotlinFacetEntityUpdaterTest.kt",
             "test/org/jetbrains/bazel/workspace/importer/JvmTargetEntitiesBuilderTest.kt",
             "test/org/jetbrains/bazel/ui/console/task/TaskConsoleTest.kt",  # TestConsoleService uses TestTaskConsole

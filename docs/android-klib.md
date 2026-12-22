@@ -4,9 +4,12 @@ This branch targets IntelliJ IDEA 2026.3 (build 263). Bazel owns compilation. Th
 
 ## Build and install
 
+The standalone build uses the Android plugin matching the target IDE as a compile-only SDK. Point `ANDROID_IDE_PLUGIN_HOME` at the directory containing its `lib` folder. The Android plugin JARs stay out of the distribution.
+
 ```sh
-bazel build //:plugin-bazel_zip
-bazel test //pluginTests:android_klib_test --test_output=errors
+export ANDROID_IDE_PLUGIN_HOME="/path/to/plugins/android"
+bazel build --repo_env=ANDROID_IDE_PLUGIN_HOME //:plugin-bazel_zip
+bazel test --repo_env=ANDROID_IDE_PLUGIN_HOME //pluginTests:android_klib_test --test_output=errors
 ```
 
 The ZIP is at `out/bazel-bin/plugin-bazel.zip`. It uses the same plugin ID as the Marketplace Bazel plugin, so installing it replaces that plugin in the selected IDE profile. Use a separate profile to try the fork alongside a normal installation.
@@ -24,7 +27,19 @@ With the Android facet type registered, the importer assigns the matching Androi
 
 Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. The library's own compiled code still requires a Bazel build.
 
-For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Device deployment and Gradle variants are outside this integration.
+For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Gradle variants are outside this integration.
+
+### Run Preview on Android
+
+The optional `intellij.bazel.android` module handles the standard Compose **Run Preview** action for synced Bazel Android libraries. Choose a device with IDEA’s Android device selector. The runner replaces the Gradle build step with a Bazel build and hands the signed APK and application ID to Android’s normal installer and launcher. The Compose configuration still supplies the composable method and preview parameters.
+
+Each library opts in with a sibling `android_binary` in the same Bazel package. For example, `//ui:buttons_android` (or `//ui:buttons`) with namespace `example.buttons` uses the following conventions.
+
+* Name the binary `//ui:buttons_preview` and use application ID `example.buttons.preview`. Bazel must produce `buttons_preview.apk` under its configured bin directory. Use a unique namespace per host.
+* Depend on the library and Compose `ui-tooling`. Declare `androidx.compose.ui.tooling.PreviewActivity` as an exported activity in the preview manifest. Keep the host test-only and separate from shipped applications.
+* Build the binary explicitly to diagnose packaging problems. A missing host or failed build stops deployment. The host may be tagged `manual` and does not need to be in the sync targets.
+
+This integration supports Run for main-workspace library previews. It does not configure debugging, Live Edit or production application deployment.
 
 ## Kotlin KLIBs
 
@@ -34,7 +49,7 @@ A source rule qualifies when it declares a string `platform`, has `srcs` or `sha
 * For Kotlin/Native, an optional `_compiler` distribution supplies the unpacked standard library and target-specific platform libraries under `klib/common` and `klib/platform/<target>`.
 * Each compilation gets its own Kotlin platform and compiler arguments. The importer reuses typed project libraries across modules and leaves the JVM SDK off KLIB modules.
 
-The focused tests cover bundled aspect deployment, workspace entities, SDK and JAR selection, typed library reuse and Kotlin facet serialization. The Android module test injects an SDK registry into the importer. It does not run the Android renderer.
+The focused tests cover bundled aspect deployment, workspace entities, SDK and JAR selection, typed library reuse, Kotlin facet serialization, preview target resolution and before-run task replacement. The Android module test injects an SDK registry into the importer. It does not run the Android renderer.
 
 ## Maintaining the aspect
 

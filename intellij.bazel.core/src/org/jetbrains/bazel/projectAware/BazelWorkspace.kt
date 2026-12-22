@@ -2,6 +2,8 @@ package org.jetbrains.bazel.projectAware
 
 import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -17,6 +19,8 @@ import com.intellij.openapi.vcs.BranchChangeListener
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.tree.TreeVisitor
 import com.intellij.util.ui.tree.TreeUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.bazel.config.BazelPluginConstants
 import org.jetbrains.bazel.config.rootDir
@@ -47,14 +51,22 @@ class BazelWorkspace(val project: Project) :
    * guarantees it cannot interleave with the disposal of this workspace or of the auto-import tracker (BAZEL-3453).
    */
   suspend fun initialize() {
-    readAction {
-      if (initialized || disposed || project.isDisposed) return@readAction
-      val projectTracker = ExternalSystemProjectTracker.getInstance(project)
-      projectTracker.register(this, parentDisposable = this)
-      projectTracker.activate(projectId)
-      BspExternalServicesSubscriber(project).subscribe(this)
-      initialized = true
+    // In headless IDEA the auto-import queue runs inline. activate() can then
+    // call invokeAndWait, which is illegal inside a background read action.
+    if (ApplicationManager.getApplication().isHeadlessEnvironment) {
+      withContext(Dispatchers.EDT) { registerTracker() }
+    } else {
+      readAction { registerTracker() }
     }
+  }
+
+  private fun registerTracker() {
+    if (initialized || disposed || project.isDisposed) return
+    val projectTracker = ExternalSystemProjectTracker.getInstance(project)
+    projectTracker.register(this, parentDisposable = this)
+    projectTracker.activate(projectId)
+    BspExternalServicesSubscriber(project).subscribe(this)
+    initialized = true
   }
 
   override fun reloadProject(context: ExternalSystemProjectReloadContext) {

@@ -52,6 +52,7 @@ intellij_plugin_zip_and_debug_target(
         "//golang/intellij.bazel.golang.core",
         "//java/intellij.bazel.java.common",
         "//java/intellij.bazel.java.common.performancePlugin",
+        "//intellij.bazel.android",
         "//java/intellij.bazel.java.core",
         "//java/intellij.bazel.java.coverage",
         "//java/intellij.bazel.java.profiler",
