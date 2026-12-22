@@ -22,7 +22,9 @@ The aspect recognizes Android library, binary and test rules, including `kt_andr
 
 With the Android facet type registered, the importer assigns the matching Android SDK and exposes the full Bazel JAR as the module compiler output. The non-Gradle Android class finder reads this JAR. Rebuild the target after source changes. A missing matching SDK leaves the module on its Java SDK. Without the Android plugin, ordinary JVM import still works.
 
-This integration covers the project model. Device deployment, Gradle variants and a dedicated Compose render or rebuild service are outside its scope. Verify the preview editor and rendering in your IDE with an actual `@Preview` function.
+Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. The library's own compiled code still requires a Bazel build.
+
+For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Device deployment and Gradle variants are outside this integration.
 
 ## Kotlin KLIBs
 

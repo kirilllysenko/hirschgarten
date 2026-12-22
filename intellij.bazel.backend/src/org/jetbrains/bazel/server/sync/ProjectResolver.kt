@@ -203,7 +203,7 @@ class ProjectResolver(
     coroutineScope {
       val aspects = listOf(INTELLIJ_ASPECT.location.toString())
       val taskLogger = taskEventsHandler.asLogger(taskId)
-      val outputGroups = mutableListOf(OutputGroups.INFO.groupName)
+      val outputGroups = mutableListOf(OutputGroups.INFO.groupName, OutputGroups.ANDROID.groupName)
       if (BazelFeatureFlags.isSyncRequestSourcesEnabled) {
         outputGroups.add(OutputGroups.SYNC.groupName)
       }

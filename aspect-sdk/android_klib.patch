@@ -10,17 +10,62 @@ diff --git a/common/ide_info.bzl b/common/ide_info.bzl
      return _write_info_file(target, ctx, key, info)
  
  def _write_info_file(target, ctx, key, info):
+diff --git a/common/output_groups.bzl b/common/output_groups.bzl
+--- a/common/output_groups.bzl
++++ b/common/output_groups.bzl
+@@ -47,6 +47,7 @@
+ intellij_output_groups = struct(
+     INFO = _INFO,
+     SYNC = _SYNC,
++    ANDROID = "intellij-android",
+     BUILD = _BUILD,
+     DEBUG = _DEBUG,
+     CC_TOOLS = _CC_TOOLS,
 diff --git a/modules/java_info.bzl b/modules/java_info.bzl
 --- a/modules/java_info.bzl
 +++ b/modules/java_info.bzl
-@@ -185,6 +185,7 @@
+@@ -174,6 +174,29 @@
+     jdeps = _get_jdeps(target, ctx)
++    outputs = _get_outputs(target, ctx, jdeps)
++    jars = _get_jvm_outputs(target)
++    if ctx.rule.kind == "aar_import":
++        # rules_android exports generated R classes separately from the AAR's
++        # classes.jar. Only attach this import's own jars, as full_compile_jars
++        # also includes exports from other targets.
++        classes = [out.class_jar for out in target[JavaInfo].java_outputs if out.class_jar]
++        resources = [
++            jar
++            for jar in target[JavaInfo].full_compile_jars.to_list()
++            if jar.owner == ctx.label and jar not in classes
++        ]
++        if resources:
++            jars.append(intellij_common.struct(
++                binary_jars = artifact_location.from_files(resources),
++                interface_jars = [],
++                source_jars = [],
++            ))
++
++        # The ordinary sync output group skips generated files. IDE indexing
++        # needs these even when building the entire workspace is disabled.
++        outputs[intellij_output_groups.ANDROID] = depset(classes + resources)
++
+     return intellij_module.result(
+-        outputs = _get_outputs(target, ctx, jdeps),
++        outputs = outputs,
+         value = intellij_common.struct(
+             full_compile_jars = artifact_location.from_depset(target[JavaInfo].full_compile_jars),
+             has_api_generating_plugins = _has_api_generating_plugins(target),
+@@ -185,8 +208,9 @@
              intellij_deps.TOOLCHAIN: intellij_deps.collect(ctx, TOOLCHAIN_DEPS),
          },
          internal_value = intellij_common.struct(
 +            compile_time_jars = target[JavaInfo].transitive_compile_time_jars,
              java_common = intellij_common.struct(
-                 jars = _get_jvm_outputs(target),
+-                jars = _get_jvm_outputs(target),
++                jars = jars,
                  generated_jars = _get_generated_jars(target),
+                 jdeps = artifact_location.from_files(jdeps),
+                 javac_opts = _get_javacopts(target, ctx),
 diff --git a/modules/jvm_info.bzl b/modules/jvm_info.bzl
 --- a/modules/jvm_info.bzl
 +++ b/modules/jvm_info.bzl
@@ -88,7 +133,7 @@ diff --git a/modules/jvm_info.bzl b/modules/jvm_info.bzl
 +    android = _android_info(ctx, attr, sync_files)
 +    outputs = intellij_output_groups.from_files(_get_resources(ctx), include_sync = False)
 +    if sync_files:
-+        outputs[intellij_output_groups.SYNC] = depset(sync_files)
++        outputs[intellij_output_groups.ANDROID] = depset(sync_files)
      return intellij_module.result(
 -        value = _get_jvm_info(ctx),
 -        outputs = intellij_output_groups.from_files(_get_resources(ctx), include_sync = False),
@@ -189,6 +234,17 @@ diff --git a/private/rules/java_resource_jar.bzl b/private/rules/java_resource_j
          if path in entries:
              fail("conflicting resources for %s: %s and %s" % (path, entries[path].path, file.path))
  
+diff --git a/sdk/lib/aspectchoice.kt b/sdk/lib/aspectchoice.kt
+--- a/sdk/lib/aspectchoice.kt
++++ b/sdk/lib/aspectchoice.kt
+@@ -32,6 +32,7 @@
+ enum class OutputGroups(val groupName: String) {
+   INFO("intellij-info"),
+   SYNC("intellij-sync"),
++  ANDROID("intellij-android"),
+   BUILD("intellij-build"),
+   DEBUG("intellij-debug"),
+   CC_TOOLS("intellij-cc-tools"),
 diff --git a/sdk/proto/ide_info.proto b/sdk/proto/ide_info.proto
 --- a/sdk/proto/ide_info.proto
 +++ b/sdk/proto/ide_info.proto

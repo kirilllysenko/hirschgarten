@@ -1,6 +1,7 @@
 package org.jetbrains.bazel.workspace.importer
 
 import com.intellij.aspect.lib.AspectConfig
+import com.intellij.aspect.lib.OutputGroups
 import com.intellij.aspect.lib.Rules
 import com.intellij.aspect.lib.deployAspectZip
 import com.intellij.java.workspace.entities.javaSettings
@@ -503,6 +504,9 @@ internal class JvmTargetEntitiesBuilderTest {
     val mapping = mapOf(Rules.JAVA to "@@rules_java+", Rules.KOTLIN to "@@rules_kotlin+")
     deployAspectZip(workspace, destination, AspectConfig("9.2.0", mapping, emptySet()))
     val modules = workspace.resolve(destination).resolve("modules")
+    val groups = Files.readString(workspace.resolve(destination).resolve("common/output_groups.bzl"))
+    groups.contains(OutputGroups.ANDROID.groupName) shouldBe true
+    Files.readString(modules.resolve("java_info.bzl")).contains("intellij_output_groups.ANDROID") shouldBe true
     Files.readString(modules.resolve("jvm_info.bzl")).contains("sdk_platform") shouldBe true
     Files.readString(modules.resolve("kotlin_info.bzl")).contains("klib_libraries") shouldBe true
   }
