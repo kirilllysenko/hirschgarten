@@ -18,31 +18,35 @@ The ZIP is at `out/bazel-bin/plugin-bazel.zip`. It uses the same plugin ID as th
 1. Enable the Kotlin and Android plugins. For Compose Preview, also enable the Compose and design tools plugins.
 2. Register the Android SDK platform used by the Bazel toolchain in **Project Structure → SDKs**.
 3. Open **Settings → Plugins → ⚙ → Install Plugin from Disk**, select the ZIP, and restart the IDE.
-4. Run a full Bazel sync to deploy the new aspect. Build the Android library containing the composable. For files shared between platforms, select the Android target as the analysis context.
+4. Run a full Bazel sync to deploy the new aspect. For files shared between platforms, select the Android target as the analysis context.
 
 ## Android
 
 The aspect recognizes Android library, binary and test rules, including `kt_android_library`. It exports the namespace, manifest, resource files, assets and SDK platform. If a library supplies a namespace without a manifest, the aspect writes a minimal manifest under Bazel's output tree for the IDE.
 
-With the Android facet type registered, the importer assigns the matching Android SDK and exposes the full Bazel JAR as the module compiler output. The non-Gradle Android class finder reads this JAR. Rebuild the target after source changes. A missing matching SDK leaves the module on its Java SDK. Without the Android plugin, ordinary JVM import still works.
+With the Android facet type registered, the importer assigns the matching Android SDK and exposes the full Bazel JAR as the module compiler output. The non-Gradle Android class finder reads this JAR. A missing matching SDK leaves the module on its Java SDK. Without the Android plugin, ordinary JVM import still works.
 
-Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. The library's own compiled code still requires a Bazel build.
+Sync requests the `intellij-android` output group to materialize manifests, AAR classes and the generated resource JARs for each `aar_import`. These contain classes such as `androidx.customview.poolingcontainer.R$id` that the Compose renderer loads. A Bazel build supplies the library's own compiled code.
 
 For Compose Preview, include `ui-tooling-preview` in the source set containing the preview and `ui-tooling` on the Android classpath. Open a Kotlin file containing a composable annotated with `@Preview` and select **Split**. If a shared file resolves to a different platform, sync the Android library target alone to isolate the source set. The Android Design Tools plugin provides the renderer. Gradle variants are outside this integration.
 
 The editor looks up preview services twice. `BazelFilePreviewServices` handles the Bazel project system and delegates target creation to Android. Android's default service handles the resulting facet-backed target. Each lookup requires exactly one match.
 
-### Run Preview on Android
+### Recompilation in the editor
 
-The optional `intellij.bazel.android` module handles the standard Compose **Run Preview** action for synced Bazel Android libraries. Choose a device with IDEA’s Android device selector. The runner replaces the Gradle build step with a Bazel build and hands the signed APK and application ID to Android’s normal installer and launcher. The Compose configuration still supplies the composable method and preview parameters.
+When a Kotlin preview becomes visible in a trusted Bazel project, the plugin builds its Android library. After an edit, it waits one second for typing to stop, saves the visible preview document and builds again. Edits during a build queue one follow-up build. A successful build tells the Android renderer to reload compiled classes. Build failures appear in the Bazel console. A hidden preview does not trigger builds.
 
-Each library opts in with a sibling `android_binary` in the same Bazel package. For example, `//ui:buttons_android` (or `//ui:buttons`) with namespace `example.buttons` uses the following conventions.
+### Run and Debug Preview on Android
 
-* Name the binary `//ui:buttons_preview` and use application ID `example.buttons.preview`. Bazel must produce `buttons_preview.apk` under its configured bin directory. Use a unique namespace per host.
-* Depend on the library and Compose `ui-tooling`. Declare `androidx.compose.ui.tooling.PreviewActivity` as an exported activity in the preview manifest. Keep the host test-only and separate from shipped applications.
-* Build the binary explicitly to diagnose packaging problems. A missing host or failed build stops deployment. The host may be tagged `manual` and does not need to be in the sync targets.
+Select a device in IDEA, then use **Run Preview** or **Debug Preview**. Set a Kotlin line breakpoint in the composable before debugging. The runner replaces the Gradle task with a Bazel build. Android's runner installs the signed APK, starts Compose's `PreviewActivity` and attaches the debugger for Debug.
 
-This integration supports Run for main-workspace library previews. It does not configure debugging, Live Edit or production application deployment.
+For a main-workspace Android library, the plugin generates a test-only `android_binary` when no sibling preview binary exists. It adds a temporary package to this build's `--package_path`, reusing the original package's BUILD file and sources. The temporary package keeps private library dependencies accessible and is removed after the build. The checkout stays unchanged.
+
+* The workspace must supply `@rules_android//android:rules.bzl` and an Android SDK. Include Compose `ui-tooling` in the library's Android runtime dependencies for the preview configuration. The generated host uses min SDK 26 and target SDK 36. The plugin includes the project view's sync configuration and feature flags so IDE-only tooling dependencies can stay out of production builds.
+* The conventional host for `//ui:buttons_android` or `//ui:buttons` with namespace `example.buttons` is `//ui:buttons_preview` with application ID `example.buttons.preview`. Use a distinct namespace for each installed host.
+* To customize the host, declare that binary yourself. Have it produce `buttons_preview.apk`, depend on the library and Compose `ui-tooling`, and export `androidx.compose.ui.tooling.PreviewActivity` in its manifest. Use a debuggable build for Debug Preview. Keep this host test-only. It may be tagged `manual`.
+
+Editing a preview updates the editor rendering. Use Run or Debug again to update an installed preview. Live Edit and production application deployment are outside this integration.
 
 ## Kotlin KLIBs
 

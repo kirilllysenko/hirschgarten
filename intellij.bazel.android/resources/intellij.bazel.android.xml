@@ -11,6 +11,9 @@
     <module name="intellij.platform.workspace.jps"/>
     <module name="intellij.libraries.kotlinx.coroutines.core"/>
   </dependencies>
+  <projectListeners>
+    <listener class="org.jetbrains.bazel.android.PreviewEditorListener" topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
+  </projectListeners>
   <extensions defaultExtensionNs="com.android.project">
     <projectsystem implementation="org.jetbrains.bazel.android.BazelAndroidProjectSystemProvider" order="first"/>
   </extensions>

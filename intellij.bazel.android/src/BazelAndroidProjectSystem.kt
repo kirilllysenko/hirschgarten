@@ -1,8 +1,10 @@
 package org.jetbrains.bazel.android
 
 import com.android.tools.idea.project.DefaultProjectSystem
+import com.android.tools.idea.projectsystem.AndroidModuleSystem
 import com.android.tools.idea.projectsystem.AndroidProjectSystem
 import com.android.tools.idea.projectsystem.AndroidProjectSystemProvider
+import com.android.tools.idea.projectsystem.ProjectSystemBuildManager
 import com.android.tools.idea.run.AndroidRunConfiguration
 import com.android.tools.idea.run.ApkInfo
 import com.android.tools.idea.run.ApkProvider
@@ -10,6 +12,8 @@ import com.android.tools.idea.run.ApkProvisionException
 import com.android.tools.idea.run.ApplicationIdProvider
 import com.intellij.execution.configurations.RunConfiguration
 import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.components.service
+import com.intellij.openapi.module.Module
 import com.intellij.openapi.project.Project
 import com.intellij.workspaceModel.ide.legacyBridge.findModuleEntity
 import org.jetbrains.android.facet.AndroidFacet
@@ -31,6 +35,18 @@ internal class BazelAndroidProjectSystemProvider : AndroidProjectSystemProvider 
 
 // Keep the facet-backed source providers, class lookup, and rendering used by non-Gradle modules.
 internal class BazelAndroidProjectSystem(private val base: AndroidProjectSystem) : AndroidProjectSystem by base {
+  // IDEA checks the library module before asking us to build the debug APK.
+  // Only preview-capable libraries have a debug host. Leave applications alone.
+  override fun getModuleSystem(module: Module): AndroidModuleSystem {
+    val system = base.getModuleSystem(module)
+    return object : AndroidModuleSystem by system {
+      override val isDebuggable: Boolean
+        get() = system.isDebuggable || runReadAction { module.previewTarget() != null }
+    }
+  }
+
+  override fun getBuildManager(): ProjectSystemBuildManager = base.project.service<BazelPreviewBuildManager>()
+
   override fun getApplicationIdProvider(runConfiguration: RunConfiguration): ApplicationIdProvider? {
     val preview = runConfiguration.previewTarget() ?: return base.getApplicationIdProvider(runConfiguration)
     return object : ApplicationIdProvider {
@@ -50,29 +66,35 @@ internal class BazelAndroidProjectSystem(private val base: AndroidProjectSystem)
 }
 
 @ApiStatus.Internal
-data class PreviewTarget(val label: ResolvedLabel, val applicationId: String, val apk: Path) {
+data class PreviewTarget(val owner: ResolvedLabel, val label: ResolvedLabel, val applicationId: String, val apk: Path) {
   companion object {
-    // The host is a sibling android_binary. No parsing of IDEA's hashed module names.
+    private val namespacePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*")
+    private val targetPattern = Regex("[A-Za-z0-9_.+-]+")
+
+    // Keep the conventional sibling label for projects that supply their own host.
     fun from(owner: Label, namespace: String, bin: Path): PreviewTarget? {
-      if (owner !is ResolvedLabel || !owner.isMainWorkspace || owner.target !is SingleTarget || namespace.isBlank()) return null
+      if (owner !is ResolvedLabel || !owner.isMainWorkspace || owner.target !is SingleTarget) return null
+      if (!namespacePattern.matches(namespace) || !targetPattern.matches(owner.targetName)) return null
+      if (owner.packagePath.pathSegments.any { it == ".." || it == "." || !targetPattern.matches(it) }) return null
       val name = owner.targetName.removeSuffix("_android") + "_preview"
       val label = owner.copy(target = SingleTarget(name))
       val apk = bin.resolve(owner.packagePath.toString()).resolve("$name.apk").normalize()
       if (!apk.startsWith(bin)) return null
-      return PreviewTarget(label, "$namespace.preview", apk)
+      return PreviewTarget(owner, label, "$namespace.preview", apk)
     }
   }
 }
 
 internal fun RunConfiguration.previewTarget(): PreviewTarget? {
   if (this !is AndroidRunConfiguration || type.id != "ComposePreviewRunConfiguration" || !project.isBazelProject) return null
-  return runReadAction {
-    val module = configurationModule.module ?: return@runReadAction null
-    val facet = AndroidFacet.getInstance(module) ?: return@runReadAction null
-    if (!facet.configuration.isLibraryProject) return@runReadAction null
-    val namespace = facet.properties.CUSTOM_MANIFEST_PACKAGE ?: return@runReadAction null
-    val owner = module.findModuleEntity()?.bazelModuleExtension?.targetKey?.label ?: return@runReadAction null
-    val bin = project.workspaceSnapshotOrNull?.bazelInfo?.bazelBin ?: return@runReadAction null
-    PreviewTarget.from(owner, namespace, bin)
-  }
+  return runReadAction { configurationModule.module?.previewTarget() }
+}
+
+internal fun Module.previewTarget(): PreviewTarget? {
+  val facet = AndroidFacet.getInstance(this) ?: return null
+  if (!facet.configuration.isLibraryProject) return null
+  val namespace = facet.properties.CUSTOM_MANIFEST_PACKAGE ?: return null
+  val owner = findModuleEntity()?.bazelModuleExtension?.targetKey?.label ?: return null
+  val bin = project.workspaceSnapshotOrNull?.bazelInfo?.bazelBin ?: return null
+  return PreviewTarget.from(owner, namespace, bin)
 }

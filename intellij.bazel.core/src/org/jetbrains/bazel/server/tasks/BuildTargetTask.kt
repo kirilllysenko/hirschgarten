@@ -28,6 +28,10 @@ import kotlin.random.Random
 
 @ApiStatus.Internal
 interface BuildTargetTask {
+  val showConsole: ShowConsole get() = ShowConsole.ALWAYS
+
+  suspend fun saveFiles() = saveAllFiles()
+
   suspend fun build(
     server: BazelServerFacade,
     targetIds: List<Label>,
@@ -47,7 +51,7 @@ suspend fun runBuildTargetTask(
 ): BazelStatus {
   BazelBuildInvocationCollector.logStarted(project, targetIds.size)
   try {
-    saveAllFiles()
+    buildTargetTask.saveFiles()
     return withBackgroundProgress(project, BazelPluginBundle.message("background.progress.building.targets")) {
       val taskGroupId = TaskGroupId("build-" + Random.nextBytes(8).toHexString())
       val taskId = taskGroupId.task("build-${project.name}-${Random.nextBytes(8).toHexString()}")
@@ -62,7 +66,7 @@ suspend fun runBuildTargetTask(
             runBuildTargetTask(targetIds, project, isDebug, buildTargetTask)
             Unit
           }
-          runBuildConsoleTask(project, taskId, targetIds, redoAction = redoAction) {
+          runBuildConsoleTask(project, taskId, targetIds, buildTargetTask.showConsole, redoAction) {
             buildTargetTask.build(server, targetIds, buildConsole, taskId, debugFlags)
           }
         }

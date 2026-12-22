@@ -19,7 +19,7 @@ jvm_library(
 jvm_library(
     name = "preview_services_test_lib",
     testonly = True,
-    srcs = ["test/BazelFilePreviewServicesTest.kt"],
+    srcs = glob(["test/**/*.kt"]),
     associates = [":bazel-android"],
     module_name = "intellij.bazel.android.tests",
     deps = ["@android_ide_api//:test_runtime"],
